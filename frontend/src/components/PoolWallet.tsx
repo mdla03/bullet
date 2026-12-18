@@ -7,8 +7,6 @@ import { leafIndexFromPathIndices, noteCommitment, noteNullifier } from "@/lib/p
 import { isNullifierUsed } from "@/lib/nullifier";
 import { recoverPoolNotes, selfNotePayload } from "@/lib/pool_recover";
 import { depositExistingNote, newNote, withdrawNote } from "@/lib/pool_ops";
-import { poolSend } from "@/lib/pool_send";
-import { realPoolSendDeps } from "@/lib/pool_send_deps";
 import { fetchPath, frHex } from "@/lib/pool_path";
 import { fetchNotes, postNote, type BulletKeys } from "@/lib/notes";
 import {
@@ -21,7 +19,6 @@ import {
 
 const PASSPHRASE =
   process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015";
-const RESOLVER_URL = process.env.NEXT_PUBLIC_RESOLVER_URL ?? "http://localhost:3001";
 const DECIMALS = 10_000_000n;
 const TOKENS = [
   { id: 1, label: "XLM" },
@@ -52,14 +49,11 @@ export default function PoolWallet() {
   const [notes, setNotes] = useState<StoredNote[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [note_, setNote] = useState("");
 
   const [tokenId, setTokenId] = useState(1);
   const [amount, setAmount] = useState("");
 
-  const [handle, setHandle] = useState("");
-  const [sendAmount, setSendAmount] = useState("");
-  const [sourceSecret, setSourceSecret] = useState("");
+  const [panel, setPanel] = useState<"add" | "withdraw" | null>(null);
 
   const refresh = useCallback((addr: string) => setNotes(listNotes(addr)), []);
 
@@ -69,7 +63,7 @@ export default function PoolWallet() {
   }, []);
 
   /** Import pool notes addressed to this wallet's bullet key (delivered by
-   *  others, or this user's own backups of shielded and change notes) and
+   *  others, or this user's own backups of added and change funds) and
    *  reconcile status with the chain. Idempotent, safe on every unlock, and
    *  works with empty localStorage. */
   const importDelivered = useCallback(async (k: BulletKeys, addr: string) => {
@@ -105,7 +99,7 @@ export default function PoolWallet() {
     const stroops = toStroops(amount);
     if (!stroops) return void setError("Enter an amount.");
     setError("");
-    setBusy("Shielding");
+    setBusy("Adding funds");
     try {
       const ownerDigest = deriveStealthDigest(keys.pubKeyHex).recipientDigest;
       const n = newNote(ownerDigest, stroops, tokenId);
@@ -120,6 +114,7 @@ export default function PoolWallet() {
       updateNote(address, n.secret, { fundedTx: txHash });
       refresh(address);
       setAmount("");
+      setPanel(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -131,7 +126,6 @@ export default function PoolWallet() {
    *  leaf index. */
   async function syncPending() {
     setBusy("Checking");
-    setNote("");
     try {
       if (keys) await importDelivered(keys, address);
       for (const s of listNotes(address)) {
@@ -166,52 +160,6 @@ export default function PoolWallet() {
     }
   }
 
-  async function doSend() {
-    if (!keys) return;
-    const value = toStroops(sendAmount);
-    const source = notes.find((n) => n.note.secret === sourceSecret);
-    if (!source) return void setError("Pick a note to send from.");
-    if (!value) return void setError("Enter an amount to send.");
-    if (value > source.note.value) return void setError("Amount exceeds the note.");
-    setError("");
-    setNote("");
-    setBusy("Resolving");
-    try {
-      const res = await fetch(`${RESOLVER_URL}/resolve?q=${encodeURIComponent(handle.trim())}`);
-      const body = (await res.json()) as { found?: boolean; zeekPayPubKey?: string };
-      if (!res.ok || !body.found || !body.zeekPayPubKey) {
-        throw new Error("That handle is not registered with a wallet.");
-      }
-      const result = await poolSend(
-        {
-          amount: value,
-          tokenId: source.note.tokenId,
-          ownerPubKeyHex: keys.pubKeyHex,
-          recipientPubKeyHex: body.zeekPayPubKey,
-          recipientHandle: handle.trim(),
-          sourceSecret: source.note.secret,
-        },
-        realPoolSendDeps(address, signTx, setBusy),
-        (step) => {
-          if (step === "delivering") setBusy("Delivering");
-        }
-      );
-      refresh(address);
-      setNote(
-        result.changeBackupFailed
-          ? "Sent. Your change note could not be backed up; do not clear this browser until it is spent."
-          : `Sent. ${handle.trim()} can withdraw it from their pool.`
-      );
-      setHandle("");
-      setSendAmount("");
-      setSourceSecret("");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy("");
-    }
-  }
-
   useEffect(() => {
     if (gate.state === "ready" && address) refresh(address);
   }, [gate.state, address, refresh]);
@@ -220,7 +168,7 @@ export default function PoolWallet() {
     return (
       <FreighterGate
         state={gate.state}
-        heading="Open your shielded balance"
+        heading="Open your private balance"
         label={gate.state === "needs-connect" ? "Connect and open" : "Open with Freighter"}
         busyLabel="Waiting for Freighter…"
         onClick={unlock}
@@ -230,154 +178,146 @@ export default function PoolWallet() {
   }
 
   const balances = balanceByToken(address);
+  const entries = Object.entries(balances);
   const live = notes.filter((n) => n.status !== "spent");
   const ready = live.filter((n) => n.status === "ready");
+  const pill =
+    "rounded-full px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50";
+  const toggle = (p: "add" | "withdraw") => setPanel(panel === p ? null : p);
 
   return (
     <div className="space-y-4">
-      <section className="space-y-2 rounded-2xl border border-fog bg-white p-5">
-        <h2 className="text-sm font-medium">Shielded balance</h2>
-        {Object.keys(balances).length === 0 ? (
-          <p className="text-sm text-graphite">Nothing shielded yet.</p>
+      <section className="space-y-5 rounded-2xl border border-fog bg-white p-5">
+        {entries.length === 0 ? (
+          <p className="text-4xl font-bold tracking-tight">0</p>
         ) : (
-          <ul className="space-y-1 font-mono text-lg font-bold tracking-tight">
-            {Object.entries(balances).map(([id, v]) => (
-              <li key={id}>
+          <ul className="space-y-1">
+            {entries.map(([id, v]) => (
+              <li key={id} className="text-4xl font-bold tracking-tight">
                 {fmt(v)}{" "}
-                <span className="text-sm font-sans font-normal text-graphite">{labelFor(Number(id))}</span>
+                <span className="text-lg font-medium">{labelFor(Number(id))}</span>
               </li>
             ))}
           </ul>
         )}
-        <p className="text-xs text-graphite">
-          Held as notes in this browser. An encrypted backup that only your wallet key can open is kept so they can be recovered. An amount you shield
-          and send inside the pool never appears on-chain.
-        </p>
-      </section>
-
-      <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
-        <h2 className="text-sm font-medium">Shield funds</h2>
-        <p className="text-xs text-graphite">
-          Add funds ahead of time, in a different amount than you plan to send,
-          so the deposit can&apos;t be matched to a later transfer.
-        </p>
         <div className="flex gap-2">
-          <select
-            value={tokenId}
-            onChange={(e) => setTokenId(Number(e.target.value))}
-            className="rounded-xl border border-fog bg-paper px-3 py-2 text-sm"
-          >
-            {TOKENS.map((t) => (
-              <option key={t.id} value={t.id}>{t.label}</option>
-            ))}
-          </select>
-          <input
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            inputMode="decimal"
-            placeholder="0.00"
-            className="w-full rounded-xl border border-fog bg-paper px-3 py-2 font-mono"
-          />
-        </div>
-        <button
-          onClick={doFund}
-          disabled={!!busy}
-          className="w-full rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
-        >
-          {busy || "Shield"}
-        </button>
-      </section>
-
-      <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
-        <h2 className="text-sm font-medium">Send privately</h2>
-        <p className="text-xs text-graphite">
-          Pay a handle from a shielded note. The amount is hidden on-chain.
-          Only ready notes can be sent.
-        </p>
-        <select
-          value={sourceSecret}
-          onChange={(e) => setSourceSecret(e.target.value)}
-          className="w-full rounded-xl border border-fog bg-paper px-3 py-2 text-sm"
-        >
-          <option value="">From note…</option>
-          {ready.map((s) => (
-            <option key={s.note.secret} value={s.note.secret}>
-              {fmt(s.note.value)} {labelFor(s.note.tokenId)}
-            </option>
-          ))}
-        </select>
-        <input
-          value={handle}
-          onChange={(e) => setHandle(e.target.value)}
-          placeholder="@handle, github:name, email"
-          className="w-full rounded-xl border border-fog bg-paper px-3 py-2"
-        />
-        <input
-          value={sendAmount}
-          onChange={(e) => setSendAmount(e.target.value)}
-          inputMode="decimal"
-          placeholder="0.00"
-          className="w-full rounded-xl border border-fog bg-paper px-3 py-2 font-mono"
-        />
-        <button
-          onClick={doSend}
-          disabled={!!busy || ready.length === 0}
-          className="w-full rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
-        >
-          {busy || "Send privately"}
-        </button>
-      </section>
-
-      <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-medium">Notes</h2>
           <button
-            onClick={syncPending}
-            disabled={!!busy}
-            className="rounded-full border border-fog px-3 py-1 text-xs text-graphite hover:border-ink disabled:opacity-50"
+            onClick={() => toggle("add")}
+            aria-pressed={panel === "add"}
+            className={`${pill} flex-1 ${panel === "add" ? "bg-ink text-paper" : "border border-ink text-ink hover:bg-paper"}`}
           >
-            Refresh
+            Add funds
+          </button>
+          <button
+            onClick={() => toggle("withdraw")}
+            aria-pressed={panel === "withdraw"}
+            className={`${pill} flex-1 ${panel === "withdraw" ? "bg-ink text-paper" : "border border-ink text-ink hover:bg-paper"}`}
+          >
+            Withdraw
           </button>
         </div>
-        {live.length === 0 ? (
-          <p className="text-sm text-graphite">No notes.</p>
-        ) : (
-          <ul className="space-y-2">
-            {live.map((s) => (
-              <li
-                key={s.note.secret}
-                className="flex items-center justify-between rounded-xl border border-fog px-3 py-2"
-              >
-                <div>
-                  <p className="font-mono text-sm font-bold tracking-tight">
-                    {fmt(s.note.value)} {labelFor(s.note.tokenId)}
-                  </p>
-                  <p className="text-xs text-graphite">
-                    {s.status === "pending" ? "Settling. Refresh in a moment." : "Ready"}
-                  </p>
-                </div>
-                <button
-                  onClick={() => doWithdraw(s)}
-                  disabled={!!busy || s.status !== "ready"}
-                  className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
-                >
-                  Withdraw
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-xs text-graphite">
-          Withdraw sends a note to your connected wallet. The amount is visible on
-          that step, by design. The transfer inside the pool is what stays hidden.
-        </p>
       </section>
 
-      {note_ && (
-        <p className="rounded-xl border border-fog bg-white px-4 py-3 text-sm text-graphite">
-          {note_}
-        </p>
+      {panel === "add" && (
+        <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
+          <div className="flex gap-2">
+            <select
+              value={tokenId}
+              onChange={(e) => setTokenId(Number(e.target.value))}
+              aria-label="Asset"
+              className="rounded-xl border border-fog bg-paper px-3 py-2 text-sm"
+            >
+              {TOKENS.map((t) => (
+                <option key={t.id} value={t.id}>{t.label}</option>
+              ))}
+            </select>
+            <input
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              inputMode="decimal"
+              placeholder="0.00"
+              aria-label="Amount"
+              className="w-full rounded-xl border border-fog bg-paper px-3 py-2 font-mono"
+            />
+          </div>
+          <p className="px-1 text-xs text-graphite">
+            Use an amount different from what you plan to send.
+          </p>
+          <button
+            onClick={doFund}
+            disabled={!!busy}
+            className="w-full rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
+          >
+            {busy || "Add funds"}
+          </button>
+        </section>
       )}
+
+      {panel === "withdraw" && (
+        <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-medium">Funds</h2>
+            <button
+              onClick={syncPending}
+              disabled={!!busy}
+              className="rounded-full border border-fog px-3 py-1 text-xs hover:border-ink disabled:opacity-50"
+            >
+              Refresh
+            </button>
+          </div>
+          {live.length === 0 ? (
+            <p className="text-sm">Nothing to withdraw.</p>
+          ) : (
+            <ul className="space-y-2">
+              {live.map((s) => (
+                <li
+                  key={s.note.secret}
+                  className="flex items-center justify-between rounded-xl border border-fog px-3 py-2"
+                >
+                  <div>
+                    <p className="text-sm font-bold tracking-tight">
+                      {fmt(s.note.value)} {labelFor(s.note.tokenId)}
+                    </p>
+                    <p className="text-xs text-graphite">
+                      {s.status === "pending" ? "Arriving" : "Ready"}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => doWithdraw(s)}
+                    disabled={!!busy || s.status !== "ready"}
+                    className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
+                  >
+                    {busy === "Withdrawing" ? "Withdrawing" : "Withdraw"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {ready.length === 0 && live.length > 0 && (
+            <p className="text-xs text-graphite">Arriving funds can be withdrawn once ready.</p>
+          )}
+        </section>
+      )}
+
+      <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
+        <h2 className="text-sm font-medium">How it works</h2>
+        <ol className="space-y-3">
+          {[
+            ["Add funds", "Moving money in is public: your address and the amount show on-chain."],
+            ["Send", "Payments inside the private balance show no amount and no recipient."],
+            ["Withdraw", "Moving money out is public again."],
+          ].map(([t, d], i) => (
+            <li key={t} className="flex gap-3">
+              <span className="font-mono text-sm text-graphite">{i + 1}</span>
+              <div>
+                <p className="text-sm font-medium">{t}</p>
+                <p className="text-xs text-graphite">{d}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
       {error && (
         <p className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}

@@ -183,8 +183,8 @@ export default function IslandNav() {
                 </Link>
                 <Link
                   href="/pool"
-                  aria-label="Pool"
-                  title="Pool"
+                  aria-label="Private balance"
+                  title="Private balance"
                   className={navIconClass(pathname === "/pool")}
                 >
                   <ShieldCheckIcon className="h-4 w-4" />

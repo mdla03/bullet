@@ -114,15 +114,10 @@ const SEND_STEPS: { key: Step; label: string }[] = [
 
 // Hidden-amount send. Proving can take a while, so each stage is listed.
 const HIDDEN_STEPS: { key: Step; label: string }[] = [
-  { key: "preparing", label: "Checking your pool balance" },
-  { key: "proving", label: "Proving and sending inside the pool" },
+  { key: "preparing", label: "Checking your private balance" },
+  { key: "proving", label: "Proving and sending privately" },
   { key: "delivering", label: "Delivering to the recipient" },
 ];
-
-const HIDDEN_NOTE =
-  "The transfer inside the pool shows no amount. Adding funds to the pool and withdrawing still show theirs.";
-const HIDDEN_SHORT_NOTE =
-  "Hidden sends spend funds already in the pool. Add funds ahead of time, in a different amount, so the deposit can't be matched to the transfer.";
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -241,7 +236,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
   // of this token is the limit. null while unknown.
   const [hiddenAvail, setHiddenAvail] = useState<bigint | null>(null);
   useEffect(() => {
-    if (!hidden) return;
+    if (!canHide) return;
     let cancelled = false;
     (async () => {
       const { freighterGetAddressIfAllowed } = await import("@/lib/freighter");
@@ -257,7 +252,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [hidden, selectedToken.id, sendDone]);
+  }, [canHide, selectedToken.id, sendDone]);
   const hiddenShort =
     hidden && amountStroops !== null && (hiddenAvail === null || amountStroops > hiddenAvail);
   // A hidden send makes no deposit, so the wallet balance does not limit it.
@@ -271,7 +266,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
     amountStroops === null || insufficient || hiddenShort
       ? insufficientMsg ||
         amountErrorMsg ||
-        (hiddenShort ? "Not enough in your pool for a hidden send." : "Enter a valid amount.")
+        (hiddenShort ? "Not enough in your private balance." : "Enter a valid amount.")
       : null;
 
   // Arriving from the hero send box: resolve the prefilled handle right away.
@@ -663,8 +658,8 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
 
           {hiddenSent ? (
             <p className="border-t border-fog px-5 py-4 text-sm text-graphite">
-              The amount stayed inside the pool. {displayCanonical(recipient.trim())} can
-              withdraw it from their pool.
+              The amount stayed private. {displayCanonical(recipient.trim())} can
+              withdraw it from their private balance.
             </p>
           ) : (
             <div className="border-t border-fog px-5 py-4">
@@ -906,7 +901,8 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
           </div>
 
           {canHide && (
-            <div className="space-y-2">
+            <fieldset className="space-y-1.5">
+              <legend className="px-1 text-sm font-medium">Pay from</legend>
               <div className="relative flex rounded-full border border-fog p-1">
                 <div
                   className="absolute bottom-1 top-1 rounded-full bg-ink transition-[left] duration-300 ease-out"
@@ -917,11 +913,17 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
                   aria-hidden
                 />
                 {[
-                  { hide: false, label: "Normal send" },
-                  { hide: true, label: "Hide the amount" },
+                  { hide: false, label: "Wallet" },
+                  {
+                    hide: true,
+                    label:
+                      hiddenAvail === null
+                        ? "Private"
+                        : `Private \u00b7 up to ${formatUnits(hiddenAvail, selectedToken)} ${selectedToken.label}`,
+                  },
                 ].map((o) => (
                   <button
-                    key={o.label}
+                    key={String(o.hide)}
                     onClick={() => setHideAmount(o.hide)}
                     disabled={busy}
                     aria-pressed={hidden === o.hide}
@@ -933,24 +935,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
                   </button>
                 ))}
               </div>
-              {hidden && <p className="px-1 text-xs text-graphite">{HIDDEN_NOTE}</p>}
-              {hidden && hiddenAvail !== null && (
-                <p className="px-1 text-sm font-medium">
-                  Available to send hidden: {formatUnits(hiddenAvail, selectedToken)} {selectedToken.label}
-                </p>
-              )}
-              {hiddenShort && hiddenAvail !== null && (
-                <div className="space-y-2 rounded-xl border border-fog bg-paper p-3">
-                  <p className="text-xs text-graphite">{HIDDEN_SHORT_NOTE}</p>
-                  <Link
-                    href="/pool"
-                    className="inline-flex rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium transition-colors hover:border-graphite"
-                  >
-                    Add funds to the pool
-                  </Link>
-                </div>
-              )}
-            </div>
+            </fieldset>
           )}
 
           {unregistered && (
@@ -1016,8 +1001,18 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
             >
               {amountStroops === null
                 ? "Enter an amount"
+                : hiddenShort
+                ? "Not enough in your private balance"
                 : `Send ${displayAmt} ${selectedToken.label} ${unregistered ? "as invite" : hidden ? "with the amount hidden" : "silently"}`}
             </button>
+          )}
+          {hiddenShort && !busy && (
+            <Link
+              href="/pool"
+              className="flex w-full items-center justify-center rounded-full border border-ink px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-paper"
+            >
+              Add funds
+            </Link>
           )}
         </>
       )}
