@@ -9,6 +9,7 @@
 // both public legs zero. Callers build a plan; this proves and submits it.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { sendAndConfirm } from "./tx_submit";
 // @ts-expect-error — snarkjs has no bundled types.
 import * as snarkjs from "snarkjs";
 import {
@@ -187,13 +188,6 @@ export async function submitTransact(
   const signedTx = StellarSdk.TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
 
   onStatus?.("Submitting");
-  const result = await rpc.sendTransaction(signedTx);
-  if (result.status === "ERROR") {
-    throw new Error(`transact failed: ${JSON.stringify(result.errorResult)}`);
-  }
-  const final = await rpc.pollTransaction(result.hash, { attempts: 30 });
-  if (final.status !== "SUCCESS") {
-    throw new Error(`transact ended with status: ${final.status}`);
-  }
-  return result.hash;
+  // A timeout throws TxOutcomeUnknown: the transact may still land.
+  return sendAndConfirm(rpc, signedTx, "transact");
 }

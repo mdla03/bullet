@@ -2,18 +2,31 @@
 // connected Stellar address.
 //
 // A pool note is a spendable balance: whoever holds its secret can spend it.
-// Self-held notes (shielded by you, change from your sends) live here, on your
-// device, rather than as ciphertext on a server, so your own balance is not
-// observable anywhere off-chain. The trade-off is that clearing the browser or
-// switching devices loses them; delivering a note to someone ELSE goes through
-// the encrypted inbox instead (see the transfer flow).
+// Self-held notes (added funds, change from your sends) live here and are also
+// backed up encrypted to your own Bullet key in the notes registry, so
+// pool_recover.ts can restore them on a fresh browser. Delivering a note to
+// someone ELSE goes through their encrypted inbox (see pool_send.ts).
 //
 // bigint does not survive JSON, so `value` is stored as a decimal string and
 // rehydrated. serializeNote/deserializeNote are pure and tested.
 
 import type { PoolNote } from "./pool_note";
 
-export type NoteStatus = "pending" | "ready" | "spent";
+/**
+ * pending: created, not yet placed by the indexer (its tx is in flight or
+ *          settling). Counts in the balance.
+ * ready:   placed on-chain, spendable.
+ * sending: the input of a send that is in flight. Not offered for another
+ *          send and not counted (its change note already is). Reconciliation
+ *          marks it spent, or releases it back to ready if the send never lands.
+ * spent:   its nullifier is used.
+ * failed:  its tx definitely failed, or never landed. Not counted. Promoted
+ *          back to ready if the chain ever shows its leaf.
+ */
+export type NoteStatus = "pending" | "ready" | "sending" | "spent" | "failed";
+
+/** Statuses that count toward the balance. */
+export const COUNTED: readonly NoteStatus[] = ["pending", "ready"];
 
 export interface StoredNote {
   note: PoolNote;
@@ -88,11 +101,11 @@ export function listNotes(address: string): StoredNote[] {
   return read(address);
 }
 
-/** Spendable balance per token id, summing notes not yet spent. */
+/** Balance per token id: ready notes plus pending ones still arriving. */
 export function balanceByToken(address: string): Record<number, bigint> {
   const out: Record<number, bigint> = {};
   for (const s of read(address)) {
-    if (s.status === "spent") continue;
+    if (!COUNTED.includes(s.status)) continue;
     out[s.note.tokenId] = (out[s.note.tokenId] ?? 0n) + s.note.value;
   }
   return out;
@@ -120,4 +133,79 @@ export function updateNote(
     };
   });
   write(address, notes);
+}
+
+// ---- Outgoing sends ----
+//
+// A hidden send to someone else creates their note in this browser. Until it
+// is delivered to their inbox, this record is the only copy of its secret, so
+// it is written BEFORE the transfer is submitted and kept as a tombstone after
+// delivery (so a registry re-import does not deliver it again).
+//
+//   in-flight: submitted (or about to be); outcome not yet known.
+//   landed:    the transfer is on-chain; delivery pending or retrying.
+//   delivered: posted to the recipient's inbox.
+//   dead:      never landed. Kept so recovery does not re-add it.
+
+export type OutgoingState = "in-flight" | "landed" | "delivered" | "dead";
+
+export interface OutgoingSend {
+  /** The recipient's note. Its secret is the record's identity. */
+  recipientNote: PoolNote;
+  recipientPubKeyHex: string;
+  recipientHandle?: string;
+  /** The local note this send spends, when it was sent from this device. */
+  sourceSecret?: string;
+  txHash?: string;
+  state: OutgoingState;
+  startedAt: string;
+}
+
+interface OutgoingJson extends Omit<OutgoingSend, "recipientNote"> {
+  recipientNote: Omit<StoredNoteJson, "status" | "fundedTx" | "spentTx" | "createdAt">;
+}
+
+const OUT_PREFIX = "bullet.pool.outbox.";
+
+function readOutgoing(address: string): OutgoingSend[] {
+  try {
+    const raw = localStorage.getItem(OUT_PREFIX + address);
+    if (!raw) return [];
+    return (JSON.parse(raw) as OutgoingJson[]).map((j) => ({
+      ...j,
+      recipientNote: { ...j.recipientNote, value: BigInt(j.recipientNote.value) },
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function writeOutgoing(address: string, list: OutgoingSend[]): void {
+  const json: OutgoingJson[] = list.map((o) => ({
+    ...o,
+    recipientNote: { ...o.recipientNote, value: o.recipientNote.value.toString() },
+  }));
+  localStorage.setItem(OUT_PREFIX + address, JSON.stringify(json));
+}
+
+export function listOutgoing(address: string): OutgoingSend[] {
+  return readOutgoing(address);
+}
+
+export function addOutgoing(address: string, entry: OutgoingSend): void {
+  writeOutgoing(address, [...readOutgoing(address), entry]);
+}
+
+/** Patch the outgoing record for the recipient note with this secret. */
+export function updateOutgoing(
+  address: string,
+  recipientSecret: string,
+  patch: Partial<Omit<OutgoingSend, "recipientNote">>
+): void {
+  writeOutgoing(
+    address,
+    readOutgoing(address).map((o) =>
+      o.recipientNote.secret === recipientSecret ? { ...o, ...patch } : o
+    )
+  );
 }

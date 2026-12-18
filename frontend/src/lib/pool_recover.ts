@@ -8,10 +8,26 @@
 //   nullifier already used  -> spent
 //   indexer has the leaf    -> ready (with its leaf index)
 //   neither                 -> pending (funding tx unconfirmed or still settling)
+// A note already held locally is not re-imported, but its status is still
+// reconciled: pending or failed with a leaf now indexed -> ready. A failed note
+// with no leaf stays failed, so a deposit that never landed is not resurrected
+// from its registry backup.
+//
+// A backup carrying `deliverTo` is a note this owner made for someone else. It
+// is restored as an outgoing delivery (see pool_reconcile.ts), never as the
+// owner's balance. Whether it was already delivered is not recorded anywhere
+// recoverable, so on a fresh browser it may be delivered a second time; the
+// recipient's wallet dedupes by commitment and the note has one nullifier.
 
 import type { ClaimPayload } from "./claim_link";
 import { leafIndexFromPathIndices, noteCommitment, type PoolNote } from "./pool_note";
-import { addNote, listNotes, updateNote } from "./pool_wallet";
+import {
+  addNote,
+  addOutgoing,
+  listNotes,
+  listOutgoing,
+  updateNote,
+} from "./pool_wallet";
 
 export interface RecoverDeps {
   /** Decrypted registry payloads addressed to the owner's key. */
@@ -58,12 +74,26 @@ export async function recoverPoolNotes(
 ): Promise<RecoverResult> {
   const now = deps.now ?? (() => new Date().toISOString());
   const held = new Set(listNotes(address).map((s) => noteCommitment(s.note)));
+  const sending = new Set(listOutgoing(address).map((o) => noteCommitment(o.recipientNote)));
   let added = 0;
   let markedSpent = 0;
 
   for (const p of await deps.fetchPayloads()) {
     if (p.kind !== "pool") continue;
     const note = payloadToNote(p);
+    if (p.deliverTo) {
+      const c = noteCommitment(note);
+      if (sending.has(c)) continue;
+      sending.add(c);
+      addOutgoing(address, {
+        recipientNote: note,
+        recipientPubKeyHex: p.deliverTo,
+        recipientHandle: p.recipientHandle,
+        state: "in-flight",
+        startedAt: now(),
+      });
+      continue;
+    }
     const commitment = noteCommitment(note);
     if (held.has(commitment)) continue;
     held.add(commitment);
@@ -86,12 +116,22 @@ export async function recoverPoolNotes(
     added++;
   }
 
-  // Notes already held locally may have been spent from another device.
+  // Notes already held locally may have been spent from another device, or
+  // placed by the indexer since they were stored.
   for (const s of listNotes(address)) {
     if (s.status === "spent") continue;
     if (await deps.isSpent(s.note)) {
       updateNote(address, s.note.secret, { status: "spent" });
       markedSpent++;
+      continue;
+    }
+    if (s.status !== "pending" && s.status !== "failed") continue;
+    const idx = await deps.getPathIndices(noteCommitment(s.note));
+    if (idx) {
+      updateNote(address, s.note.secret, {
+        status: "ready",
+        leafIndex: leafIndexFromPathIndices(idx),
+      });
     }
   }
   return { added, markedSpent };

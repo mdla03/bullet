@@ -184,6 +184,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
   const [dontWarnAgain, setDontWarnAgain] = useState(false);
   const [hideAmount, setHideAmount] = useState(false);
   const [hiddenSent, setHiddenSent] = useState(false);
+  const [hiddenDelivered, setHiddenDelivered] = useState(true);
   const gate = useFreighterGate();
 
   const busy =
@@ -238,19 +239,28 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
   useEffect(() => {
     if (!canHide) return;
     let cancelled = false;
+    let stop: (() => void) | undefined;
     (async () => {
       const { freighterGetAddressIfAllowed } = await import("@/lib/freighter");
       const addr = await freighterGetAddressIfAllowed();
       if (!addr || cancelled) return;
-      const [{ listNotes }, { largestReady }] = await Promise.all([
+      const [{ listNotes }, { largestReady }, { watchPool }] = await Promise.all([
         import("@/lib/pool_wallet"),
         import("@/lib/pool_send"),
+        import("@/lib/pool_send_deps"),
       ]);
-      const top = largestReady(listNotes(addr), selectedToken.id);
-      if (!cancelled) setHiddenAvail(top ? top.note.value : 0n);
+      if (cancelled) return;
+      const update = () => {
+        const top = largestReady(listNotes(addr), selectedToken.id);
+        if (!cancelled) setHiddenAvail(top ? top.note.value : 0n);
+      };
+      update();
+      // Promote arriving funds and retry undelivered payments in the background.
+      stop = watchPool(addr, update);
     })();
     return () => {
       cancelled = true;
+      stop?.();
     };
   }, [canHide, selectedToken.id, sendDone]);
   const hiddenShort =
@@ -475,7 +485,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
     }
   }
 
-  /** Hide the amount: pay from the shielded pool, funding it first if needed.
+  /** Hide the amount: pay from funds already in the private balance.
    *  The implementation lives in lib/pool_send.ts, shared with /pool. */
   async function handleSendHidden() {
     if (!resolved?.zeekPayPubKey) return;
@@ -506,6 +516,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
       const passphrase =
         process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015";
       const result = await poolSend(
+        senderAddress,
         {
           amount,
           tokenId: selectedToken.id,
@@ -518,6 +529,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
       );
       setTxHash(result.txHash);
       setHiddenSent(true);
+      setHiddenDelivered(result.delivered);
       // No activity row: it would post the amount this mode exists to hide.
       window.dispatchEvent(new Event("bullet:send-complete"));
       setStep("done");
@@ -658,8 +670,18 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
 
           {hiddenSent ? (
             <p className="border-t border-fog px-5 py-4 text-sm text-graphite">
-              The amount stayed private. {displayCanonical(recipient.trim())} can
-              withdraw it from their private balance.
+              {hiddenDelivered ? (
+                <>
+                  The amount stayed private. {displayCanonical(recipient.trim())} can
+                  withdraw it from their private balance.
+                </>
+              ) : (
+                <>
+                  The amount stayed private. Delivery to{" "}
+                  {displayCanonical(recipient.trim())} did not go through yet and
+                  retries automatically when you next open Bullet.
+                </>
+              )}
             </p>
           ) : (
             <div className="border-t border-fog px-5 py-4">

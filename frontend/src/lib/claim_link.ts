@@ -22,6 +22,11 @@ export interface ClaimPayload {
   kind?: "claim" | "pool";
   /** Pool notes only: the tree position, once the indexer has placed it. */
   leafIndex?: number;
+  /** Pool notes only. Set on the sender's own encrypted backup of a note made
+   *  for someone else: the recipient's Bullet pubkey (hex) it must be delivered
+   *  to. Recovery restores it as an outgoing delivery, never as the sender's
+   *  balance. Never set on the copy delivered to the recipient. */
+  deliverTo?: string;
 }
 
 /** Only these three fields travel in the URL. Everything else is a known

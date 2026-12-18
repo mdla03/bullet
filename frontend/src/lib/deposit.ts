@@ -1,4 +1,5 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { sendAndConfirm } from "./tx_submit";
 
 const RPC_URL =
   process.env.NEXT_PUBLIC_SOROBAN_RPC_URL ??
@@ -60,15 +61,8 @@ export async function depositNote(
     NETWORK_PASSPHRASE
   );
 
-  const result = await rpc.sendTransaction(signedTx);
-  if (result.status === "ERROR") {
-    throw new Error(`deposit failed: ${JSON.stringify(result.errorResult)}`);
-  }
   // Poll to confirmation (L4): a submitted-but-not-yet-final deposit must not be
   // reported as success. The indexer also only picks up confirmed deposits.
-  const final = await rpc.pollTransaction(result.hash, { attempts: 30 });
-  if (final.status !== "SUCCESS") {
-    throw new Error(`deposit tx ended with status: ${final.status}`);
-  }
-  return result.hash;
+  // A timeout throws TxOutcomeUnknown: the deposit may still land.
+  return sendAndConfirm(rpc, signedTx, "deposit");
 }

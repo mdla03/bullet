@@ -62,3 +62,19 @@ export function isBalanced(
 export function leafIndexFromPathIndices(pathIndices: readonly number[]): number {
   return pathIndices.reduce((acc, bit, k) => acc + (bit ? 2 ** k : 0), 0);
 }
+
+/** A random decimal field element below the BLS12-381 scalar order. */
+export function randomFieldElement(): string {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  b[0] = 0; // keep below the BLS12-381 field order
+  return BigInt(
+    "0x" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("")
+  ).toString();
+}
+
+/** Make a brand-new note of `value` owned by `ownerDigest`. The secret is
+ *  generated here and returned inside the note; persist it. */
+export function newNote(ownerDigest: string, value: bigint, tokenId: number): PoolNote {
+  return { secret: randomFieldElement(), recipientDigest: ownerDigest, value, tokenId };
+}

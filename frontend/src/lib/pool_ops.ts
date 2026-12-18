@@ -1,6 +1,6 @@
-// High-level shielded-pool operations the UI calls. Each returns the note(s)
-// the caller must persist: a pool note is a spendable balance, and losing its
-// secret loses the money.
+// High-level shielded-pool operations the UI calls. A pool note is a spendable
+// balance and losing its secret loses the money, so the notes a tx creates are
+// made and persisted by the caller BEFORE the tx is submitted.
 //
 // Funding reuses the existing `deposit` entry point rather than an all-dummy
 // `transact`: a deposit note's commitment is Poseidon([secret, digest, value,
@@ -11,21 +11,18 @@
 
 import { depositNote } from "./deposit";
 import { ensureTrustline } from "./trustline";
-import { leafIndexFromPathIndices, noteCommitment, type PoolNote } from "./pool_note";
+import {
+  leafIndexFromPathIndices,
+  newNote,
+  noteCommitment,
+  randomFieldElement,
+  type PoolNote,
+} from "./pool_note";
 import { dummyInput, submitTransact, type PoolInput } from "./pool_tx";
 import { waitForSpendablePath } from "./pool_path";
 
 type SignTx = (xdr: string) => Promise<string>;
 type OnStatus = (label: string) => void;
-
-function randomFieldElement(): string {
-  const b = new Uint8Array(32);
-  crypto.getRandomValues(b);
-  b[0] = 0; // keep below the BLS12-381 field order
-  return BigInt(
-    "0x" + Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("")
-  ).toString();
-}
 
 /** A fresh zero-value output note. Pool shape needs two outputs even when only
  *  one carries value; the throwaway still needs a unique secret so its
@@ -34,11 +31,7 @@ function zeroNote(tokenId: number): PoolNote {
   return { secret: randomFieldElement(), recipientDigest: "0", value: 0n, tokenId };
 }
 
-/** Make a brand-new owned note of `value`, owned by `ownerDigest`. The secret is
- *  generated here and returned inside the note; persist it. */
-export function newNote(ownerDigest: string, value: bigint, tokenId: number): PoolNote {
-  return { secret: randomFieldElement(), recipientDigest: ownerDigest, value, tokenId };
-}
+export { newNote };
 
 export interface FundResult {
   note: PoolNote;
@@ -125,30 +118,26 @@ export async function withdrawNote(
   );
 }
 
-export interface TransferResult {
-  txHash: string;
-  /** The note now owned by the recipient. Deliver it to them (encrypted). */
-  recipientNote: PoolNote;
-  /** The sender's change note, if any value was left over. Persist it. */
-  changeNote?: PoolNote;
-}
-
 /**
- * Pay `value` to `recipientDigest` entirely inside the pool: nothing of the
- * amount appears on-chain. Spends `note`, creates the recipient's note and a
- * change note for the remainder. Both public legs are zero.
+ * Pay inside the pool: spend `note` into `recipientNote` and `changeNote`, with
+ * both public legs zero, so nothing of the amount appears on-chain.
+ *
+ * The output notes are created and PERSISTED by the caller before this runs
+ * (see pool_send.ts): if the tx lands but this tab never sees the result, their
+ * secrets must already be saved. A zero-value change note is still a required
+ * output (the pool shape is two in, two out). Returns the tx hash; throws
+ * TxOutcomeUnknown when the tx may still land.
  */
 export async function transferNote(
   signerAddress: string,
   note: PoolNote,
-  recipientDigest: string,
-  value: bigint,
-  ownerDigest: string,
+  recipientNote: PoolNote,
+  changeNote: PoolNote,
   signTx: SignTx,
   onStatus?: OnStatus
-): Promise<TransferResult> {
-  if (value <= 0n || value > note.value) {
-    throw new Error("transfer amount must be positive and at most the note value");
+): Promise<string> {
+  if (recipientNote.value <= 0n || recipientNote.value + changeNote.value !== note.value) {
+    throw new Error("transfer outputs must be positive and sum to the note value");
   }
   const commitment = noteCommitment(note);
   const path = await waitForSpendablePath(commitment, signerAddress, onStatus);
@@ -156,11 +145,7 @@ export async function transferNote(
     ...note,
     leafIndex: leafIndexFromPathIndices(path.pathIndices),
   };
-  const recipientNote = newNote(recipientDigest, value, note.tokenId);
-  const change = note.value - value;
-  const changeNote = newNote(ownerDigest, change, note.tokenId);
-
-  const txHash = await submitTransact(
+  return submitTransact(
     signerAddress,
     {
       inputs: [{ note: spent, path, isDummy: false }, dummyInput()],
@@ -174,5 +159,4 @@ export async function transferNote(
     signTx,
     onStatus
   );
-  return { txHash, recipientNote, changeNote: change > 0n ? changeNote : undefined };
 }
