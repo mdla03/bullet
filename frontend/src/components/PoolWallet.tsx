@@ -3,11 +3,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { FreighterGate, useFreighterGate } from "@/components/FreighterGate";
 import { deriveStealthDigest } from "@/lib/stealth";
-import { leafIndexFromPathIndices, noteCommitment } from "@/lib/pool_note";
-import { depositExistingNote, newNote, transferNote, withdrawNote } from "@/lib/pool_ops";
-import { fetchPath } from "@/lib/pool_path";
+import { leafIndexFromPathIndices, noteCommitment, noteNullifier } from "@/lib/pool_note";
+import { isNullifierUsed } from "@/lib/nullifier";
+import { recoverPoolNotes, selfNotePayload } from "@/lib/pool_recover";
+import { depositExistingNote, newNote, withdrawNote } from "@/lib/pool_ops";
+import { poolSend } from "@/lib/pool_send";
+import { realPoolSendDeps } from "@/lib/pool_send_deps";
+import { fetchPath, frHex } from "@/lib/pool_path";
 import { fetchNotes, postNote, type BulletKeys } from "@/lib/notes";
-import type { ClaimPayload } from "@/lib/claim_link";
 import {
   addNote,
   balanceByToken,
@@ -65,31 +68,18 @@ export default function PoolWallet() {
     return freighterSignTransaction(xdr, PASSPHRASE);
   }, []);
 
-  /** Import pool notes delivered to this wallet's bullet key into the local
-   *  wallet. Idempotent: a note already held (by secret) is skipped, so this is
-   *  safe to run on every unlock. */
+  /** Import pool notes addressed to this wallet's bullet key (delivered by
+   *  others, or this user's own backups of shielded and change notes) and
+   *  reconcile status with the chain. Idempotent, safe on every unlock, and
+   *  works with empty localStorage. */
   const importDelivered = useCallback(async (k: BulletKeys, addr: string) => {
-    const held = new Set(listNotes(addr).map((s) => s.note.secret));
-    const incoming = (await fetchNotes(k)).filter((n) => n.payload.kind === "pool");
-    let added = 0;
-    for (const n of incoming) {
-      const p = n.payload;
-      if (held.has(p.secret)) continue;
-      addNote(addr, {
-        note: {
-          secret: p.secret,
-          recipientDigest: p.recipientDigest,
-          value: BigInt(p.amount),
-          tokenId: p.tokenId ?? 0,
-          leafIndex: p.leafIndex,
-        },
-        status: "pending",
-        createdAt: new Date().toISOString(),
-      });
-      added++;
-    }
-    if (added) refresh(addr);
-    return added;
+    const r = await recoverPoolNotes(addr, {
+      fetchPayloads: async () => (await fetchNotes(k)).map((n) => n.payload),
+      isSpent: (n) => isNullifierUsed(addr, frHex(noteNullifier(n))),
+      getPathIndices: async (c) => (await fetchPath(c))?.pathIndices ?? null,
+    });
+    refresh(addr);
+    return r.added;
   }, [refresh]);
 
   async function unlock() {
@@ -123,6 +113,9 @@ export default function PoolWallet() {
       // not strand the funds. It shows as pending until the deposit lands.
       addNote(address, { note: n, status: "pending", createdAt: new Date().toISOString() });
       refresh(address);
+      // Back the note up to the registry, encrypted to your own key, so it
+      // survives clearing the browser. Done before any money moves.
+      await postNote(selfNotePayload(n), keys.pubKeyHex);
       const txHash = await depositExistingNote(address, n, signTx, setBusy);
       updateNote(address, n.secret, { fundedTx: txHash });
       refresh(address);
@@ -189,46 +182,26 @@ export default function PoolWallet() {
       if (!res.ok || !body.found || !body.zeekPayPubKey) {
         throw new Error("That handle is not registered with a wallet.");
       }
-      const recipientPub = body.zeekPayPubKey;
-      const recipientDigest = deriveStealthDigest(recipientPub).recipientDigest;
-      const ownerDigest = deriveStealthDigest(keys.pubKeyHex).recipientDigest;
-
-      const { txHash, recipientNote, changeNote } = await transferNote(
-        address,
-        source.note,
-        recipientDigest,
-        value,
-        ownerDigest,
-        signTx,
-        setBusy
+      const result = await poolSend(
+        {
+          amount: value,
+          tokenId: source.note.tokenId,
+          ownerPubKeyHex: keys.pubKeyHex,
+          recipientPubKeyHex: body.zeekPayPubKey,
+          recipientHandle: handle.trim(),
+          sourceSecret: source.note.secret,
+        },
+        realPoolSendDeps(address, signTx, setBusy),
+        (step) => {
+          if (step === "delivering") setBusy("Delivering");
+        }
       );
-
-      // Consume the source, keep the change. Do this before delivery so a
-      // delivery failure cannot double-count the spent note locally.
-      updateNote(address, source.note.secret, { status: "spent", spentTx: txHash });
-      if (changeNote) {
-        addNote(address, {
-          note: changeNote,
-          status: "pending",
-          fundedTx: txHash,
-          createdAt: new Date().toISOString(),
-        });
-      }
       refresh(address);
-
-      // Deliver the recipient's note over the encrypted inbox.
-      setBusy("Delivering");
-      const payload: ClaimPayload = {
-        kind: "pool",
-        secret: recipientNote.secret,
-        recipientDigest: recipientNote.recipientDigest,
-        amount: Number(recipientNote.value),
-        tokenId: recipientNote.tokenId,
-        recipientHandle: handle.trim(),
-      };
-      await postNote(payload, recipientPub);
-
-      setNote(`Sent. ${handle.trim()} can withdraw it from their pool.`);
+      setNote(
+        result.changeBackupFailed
+          ? "Sent. Your change note could not be backed up; do not clear this browser until it is spent."
+          : `Sent. ${handle.trim()} can withdraw it from their pool.`
+      );
       setHandle("");
       setSendAmount("");
       setSourceSecret("");
@@ -277,13 +250,17 @@ export default function PoolWallet() {
           </ul>
         )}
         <p className="text-xs text-graphite">
-          Held as notes in this browser, not on any server. An amount you shield
+          Held as notes in this browser. An encrypted backup that only your wallet key can open is kept so they can be recovered. An amount you shield
           and send inside the pool never appears on-chain.
         </p>
       </section>
 
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
         <h2 className="text-sm font-medium">Shield funds</h2>
+        <p className="text-xs text-graphite">
+          Add funds ahead of time, in a different amount than you plan to send,
+          so the deposit can&apos;t be matched to a later transfer.
+        </p>
         <div className="flex gap-2">
           <select
             value={tokenId}

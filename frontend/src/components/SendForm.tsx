@@ -26,6 +26,8 @@ import {
 } from "@/components/FreighterGate";
 import { Skeleton } from "@/components/Skeleton";
 import { humanizeChainError } from "@/lib/chain_errors";
+import Link from "next/link";
+import type { PoolSendStep } from "@/lib/pool_send";
 
 /** Shown under the recipient row once /resolve 404s: plain, factual, no
  *  promise of more anonymity or speed than the invite flow actually gives. */
@@ -95,13 +97,32 @@ function formatUnits(v: bigint, token: TokenConfig): string {
   return `${v / token.decimals}${frac ? `.${frac}` : ""}`;
 }
 
-type Step = "idle" | "computing" | "signing" | "submitting" | "done" | "error";
+type Step =
+  | "idle"
+  | "computing"
+  | "signing"
+  | "submitting"
+  | PoolSendStep
+  | "done"
+  | "error";
 
 const SEND_STEPS: { key: Step; label: string }[] = [
   { key: "computing", label: "Creating the one-time commitment" },
   { key: "signing", label: "Sign in Freighter" },
   { key: "submitting", label: "Submitting to Stellar" },
 ];
+
+// Hidden-amount send. Proving can take a while, so each stage is listed.
+const HIDDEN_STEPS: { key: Step; label: string }[] = [
+  { key: "preparing", label: "Checking your pool balance" },
+  { key: "proving", label: "Proving and sending inside the pool" },
+  { key: "delivering", label: "Delivering to the recipient" },
+];
+
+const HIDDEN_NOTE =
+  "The transfer inside the pool shows no amount. Adding funds to the pool and withdrawing still show theirs.";
+const HIDDEN_SHORT_NOTE =
+  "Hidden sends spend funds already in the pool. Add funds ahead of time, in a different amount, so the deposit can't be matched to the transfer.";
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -166,10 +187,22 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
   const [error, setError] = useState("");
   const [inviteWarn, setInviteWarn] = useState(false);
   const [dontWarnAgain, setDontWarnAgain] = useState(false);
+  const [hideAmount, setHideAmount] = useState(false);
+  const [hiddenSent, setHiddenSent] = useState(false);
   const gate = useFreighterGate();
 
-  const busy = step === "computing" || step === "signing" || step === "submitting";
-  const stepIndex = SEND_STEPS.findIndex((s) => s.key === step);
+  const busy =
+    step === "computing" ||
+    step === "signing" ||
+    step === "submitting" ||
+    step === "preparing" ||
+    step === "proving" ||
+    step === "delivering";
+  // Hidden sending only applies to a registered recipient with a Bullet key.
+  const canHide = !!resolved?.zeekPayPubKey;
+  const hidden = hideAmount && canHide;
+  const activeSteps = hidden ? HIDDEN_STEPS : SEND_STEPS;
+  const stepIndex = activeSteps.findIndex((s) => s.key === step);
   const parsedAmount = useMemo(
     () => parseAmountInput(amountInput, selectedToken),
     [amountInput, selectedToken]
@@ -204,15 +237,41 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
       cancelled = true;
     };
   }, [hasRecipient, selectedToken.id, sendDone]);
+  // Hidden sends spend one note already in the pool, so the largest ready note
+  // of this token is the limit. null while unknown.
+  const [hiddenAvail, setHiddenAvail] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (!hidden) return;
+    let cancelled = false;
+    (async () => {
+      const { freighterGetAddressIfAllowed } = await import("@/lib/freighter");
+      const addr = await freighterGetAddressIfAllowed();
+      if (!addr || cancelled) return;
+      const [{ listNotes }, { largestReady }] = await Promise.all([
+        import("@/lib/pool_wallet"),
+        import("@/lib/pool_send"),
+      ]);
+      const top = largestReady(listNotes(addr), selectedToken.id);
+      if (!cancelled) setHiddenAvail(top ? top.note.value : 0n);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hidden, selectedToken.id, sendDone]);
+  const hiddenShort =
+    hidden && amountStroops !== null && (hiddenAvail === null || amountStroops > hiddenAvail);
+  // A hidden send makes no deposit, so the wallet balance does not limit it.
   const insufficient =
-    balance !== null && amountStroops !== null && amountStroops > balance;
+    !hidden && balance !== null && amountStroops !== null && amountStroops > balance;
   const insufficientMsg = insufficient
     ? `Not enough ${selectedToken.label}. You have ${formatUnits(balance, selectedToken)} ${selectedToken.label}.`
     : "";
   // Why the send is blocked, or null when it can go ahead.
   const sendBlock =
-    amountStroops === null || insufficient
-      ? insufficientMsg || amountErrorMsg || "Enter a valid amount."
+    amountStroops === null || insufficient || hiddenShort
+      ? insufficientMsg ||
+        amountErrorMsg ||
+        (hiddenShort ? "Not enough in your pool for a hidden send." : "Enter a valid amount.")
       : null;
 
   // Arriving from the hero send box: resolve the prefilled handle right away.
@@ -314,6 +373,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
     setClaimLink("");
     setNotePosted(false);
     setSentAsInvite(false);
+    setHiddenSent(false);
     setTxHash("");
     setError("");
   }
@@ -413,6 +473,58 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
       postActivity({ type: "send", amount: Number(amount), tokenId: selectedToken.id, txHash: hash, handle: unregistered });
       window.dispatchEvent(new Event("bullet:send-complete"));
       setSentAsInvite(true);
+      setStep("done");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setStep("error");
+    }
+  }
+
+  /** Hide the amount: pay from the shielded pool, funding it first if needed.
+   *  The implementation lives in lib/pool_send.ts, shared with /pool. */
+  async function handleSendHidden() {
+    if (!resolved?.zeekPayPubKey) return;
+    if (sendBlock || amountStroops === null) {
+      setError(sendBlock ?? "Enter a valid amount.");
+      return;
+    }
+    const amount = amountStroops;
+    setError("");
+    setClaimLink("");
+    setTxHash("");
+    setStep("preparing");
+
+    try {
+      const { freighterRequestAccess, freighterSignMessage, freighterSignTransaction } =
+        await import("@/lib/freighter");
+      const { address: senderAddress } = await freighterRequestAccess();
+      // The pool is keyed to your Bullet key, derived from one wallet signature.
+      const { signatureToHex, KEY_DOMAIN_MESSAGE } = await import("@/lib/register");
+      const { deriveBulletKeys } = await import("@/lib/notes");
+      const keys = deriveBulletKeys(
+        signatureToHex(await freighterSignMessage(KEY_DOMAIN_MESSAGE, senderAddress))
+      );
+      const [{ poolSend }, { realPoolSendDeps }] = await Promise.all([
+        import("@/lib/pool_send"),
+        import("@/lib/pool_send_deps"),
+      ]);
+      const passphrase =
+        process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015";
+      const result = await poolSend(
+        {
+          amount,
+          tokenId: selectedToken.id,
+          ownerPubKeyHex: keys.pubKeyHex,
+          recipientPubKeyHex: resolved.zeekPayPubKey,
+          recipientHandle: recipient.trim(),
+        },
+        realPoolSendDeps(senderAddress, (xdr) => freighterSignTransaction(xdr, passphrase)),
+        setStep
+      );
+      setTxHash(result.txHash);
+      setHiddenSent(true);
+      // No activity row: it would post the amount this mode exists to hide.
+      window.dispatchEvent(new Event("bullet:send-complete"));
       setStep("done");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -549,9 +661,16 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
             </p>
           </div>
 
-          <div className="border-t border-fog px-5 py-4">
-            <CopyButton text={claimLink} label={notePosted ? "Copy backup link" : "Copy claim link"} />
-          </div>
+          {hiddenSent ? (
+            <p className="border-t border-fog px-5 py-4 text-sm text-graphite">
+              The amount stayed inside the pool. {displayCanonical(recipient.trim())} can
+              withdraw it from their pool.
+            </p>
+          ) : (
+            <div className="border-t border-fog px-5 py-4">
+              <CopyButton text={claimLink} label={notePosted ? "Copy backup link" : "Copy claim link"} />
+            </div>
+          )}
 
           {txHash && (
             <a
@@ -761,7 +880,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
             {amountErrorMsg && (
               <p className="text-sm text-amber">{amountErrorMsg}</p>
             )}
-            {insufficientMsg && (
+            {!hidden && insufficientMsg && (
               <p className="text-sm text-amber">{insufficientMsg}</p>
             )}
           </div>
@@ -785,6 +904,54 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
             ))}
           </div>
           </div>
+
+          {canHide && (
+            <div className="space-y-2">
+              <div className="relative flex rounded-full border border-fog p-1">
+                <div
+                  className="absolute bottom-1 top-1 rounded-full bg-ink transition-[left] duration-300 ease-out"
+                  style={{
+                    width: `calc((100% - 8px) / 2)`,
+                    left: `calc(4px + ${hidden ? 1 : 0} * (100% - 8px) / 2)`,
+                  }}
+                  aria-hidden
+                />
+                {[
+                  { hide: false, label: "Normal send" },
+                  { hide: true, label: "Hide the amount" },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    onClick={() => setHideAmount(o.hide)}
+                    disabled={busy}
+                    aria-pressed={hidden === o.hide}
+                    className={`relative z-10 flex-1 rounded-full px-4 py-2 text-sm font-medium transition-colors duration-200 disabled:opacity-50 ${
+                      hidden === o.hide ? "text-paper" : "text-graphite hover:text-ink"
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              {hidden && <p className="px-1 text-xs text-graphite">{HIDDEN_NOTE}</p>}
+              {hidden && hiddenAvail !== null && (
+                <p className="px-1 text-sm font-medium">
+                  Available to send hidden: {formatUnits(hiddenAvail, selectedToken)} {selectedToken.label}
+                </p>
+              )}
+              {hiddenShort && hiddenAvail !== null && (
+                <div className="space-y-2 rounded-xl border border-fog bg-paper p-3">
+                  <p className="text-xs text-graphite">{HIDDEN_SHORT_NOTE}</p>
+                  <Link
+                    href="/pool"
+                    className="inline-flex rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium transition-colors hover:border-graphite"
+                  >
+                    Add funds to the pool
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
 
           {unregistered && (
             <div className="relative flex rounded-full border border-fog p-1">
@@ -813,7 +980,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
 
           {busy ? (
             <div className="space-y-2.5 rounded-xl border border-fog bg-paper p-4">
-              {SEND_STEPS.map((s, i) => (
+              {activeSteps.map((s, i) => (
                 <div key={s.key} className="flex items-center gap-3 text-sm">
                   {i < stepIndex ? (
                     <CheckIcon className="h-4 w-4 shrink-0 text-signal" />
@@ -838,6 +1005,8 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
                   } else {
                     setInviteWarn(true);
                   }
+                } else if (hidden) {
+                  handleSendHidden();
                 } else {
                   handleSend();
                 }
@@ -847,7 +1016,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
             >
               {amountStroops === null
                 ? "Enter an amount"
-                : `Send ${displayAmt} ${selectedToken.label} ${unregistered ? "as invite" : "silently"}`}
+                : `Send ${displayAmt} ${selectedToken.label} ${unregistered ? "as invite" : hidden ? "with the amount hidden" : "silently"}`}
             </button>
           )}
         </>
@@ -856,7 +1025,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
 
       {error &&
         (isFreighterAccessLost(error) ? (
-          <FreighterLostAccess onRetry={unregistered ? handleSendInvite : handleSend} />
+          <FreighterLostAccess onRetry={unregistered ? handleSendInvite : hidden ? handleSendHidden : handleSend} />
         ) : (
           <div className="break-words rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
             <ErrorDetails message={humanizeChainError(error, undefined, "send")} details={error} />
