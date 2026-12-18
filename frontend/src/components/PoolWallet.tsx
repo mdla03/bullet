@@ -1,21 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FreighterGate, useFreighterGate } from "@/components/FreighterGate";
 import { deriveStealthDigest } from "@/lib/stealth";
-import { leafIndexFromPathIndices, noteCommitment, noteNullifier } from "@/lib/pool_note";
-import { isNullifierUsed } from "@/lib/nullifier";
-import { recoverPoolNotes, selfNotePayload } from "@/lib/pool_recover";
-import { depositExistingNote, newNote, withdrawNote } from "@/lib/pool_ops";
-import { fetchPath, frHex } from "@/lib/pool_path";
+import { recoverPoolNotes } from "@/lib/pool_recover";
+import { depositExistingNote, withdrawNote } from "@/lib/pool_ops";
+import { poolFund } from "@/lib/pool_fund";
+import { reconcilePool } from "@/lib/pool_reconcile";
+import { realReconcileDeps, watchPool } from "@/lib/pool_send_deps";
+import { TxOutcomeUnknown } from "@/lib/tx_submit";
 import { fetchNotes, postNote, type BulletKeys } from "@/lib/notes";
-import {
-  addNote,
-  balanceByToken,
-  listNotes,
-  updateNote,
-  type StoredNote,
-} from "@/lib/pool_wallet";
+import { balanceByToken, listNotes, updateNote, type StoredNote } from "@/lib/pool_wallet";
 
 const PASSPHRASE =
   process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015";
@@ -57,6 +52,18 @@ export default function PoolWallet() {
 
   const refresh = useCallback((addr: string) => setNotes(listNotes(addr)), []);
 
+  // Background reconciliation: promotes arriving funds to ready and retries
+  // undelivered payments without a manual refresh.
+  const stopWatch = useRef<(() => void) | null>(null);
+  const startWatch = useCallback(
+    (addr: string) => {
+      stopWatch.current?.();
+      stopWatch.current = watchPool(addr, () => refresh(addr));
+    },
+    [refresh]
+  );
+  useEffect(() => () => stopWatch.current?.(), []);
+
   const signTx = useCallback(async (xdr: string) => {
     const { freighterSignTransaction } = await import("@/lib/freighter");
     return freighterSignTransaction(xdr, PASSPHRASE);
@@ -67,10 +74,11 @@ export default function PoolWallet() {
    *  reconcile status with the chain. Idempotent, safe on every unlock, and
    *  works with empty localStorage. */
   const importDelivered = useCallback(async (k: BulletKeys, addr: string) => {
+    const { isSpent, getPathIndices } = realReconcileDeps(addr);
     const r = await recoverPoolNotes(addr, {
+      isSpent,
+      getPathIndices,
       fetchPayloads: async () => (await fetchNotes(k)).map((n) => n.payload),
-      isSpent: (n) => isNullifierUsed(addr, frHex(noteNullifier(n))),
-      getPathIndices: async (c) => (await fetchPath(c))?.pathIndices ?? null,
     });
     refresh(addr);
     return r.added;
@@ -88,7 +96,9 @@ export default function PoolWallet() {
       setAddress(addr);
       setKeys(k);
       refresh(addr);
-      importDelivered(k, addr).catch(() => {});
+      importDelivered(k, addr)
+        .catch(() => {})
+        .finally(() => startWatch(addr));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -101,43 +111,45 @@ export default function PoolWallet() {
     setError("");
     setBusy("Adding funds");
     try {
-      const ownerDigest = deriveStealthDigest(keys.pubKeyHex).recipientDigest;
-      const n = newNote(ownerDigest, stroops, tokenId);
-      // Persist the secret BEFORE the on-chain deposit: a crash in between must
-      // not strand the funds. It shows as pending until the deposit lands.
-      addNote(address, { note: n, status: "pending", createdAt: new Date().toISOString() });
-      refresh(address);
-      // Back the note up to the registry, encrypted to your own key, so it
-      // survives clearing the browser. Done before any money moves.
-      await postNote(selfNotePayload(n), keys.pubKeyHex);
-      const txHash = await depositExistingNote(address, n, signTx, setBusy);
-      updateNote(address, n.secret, { fundedTx: txHash });
-      refresh(address);
+      // The note is saved and backed up before the deposit; a failed deposit
+      // marks it failed, an unconfirmed one stays pending until the chain says.
+      await poolFund(
+        address,
+        {
+          amount: stroops,
+          tokenId,
+          ownerDigest: deriveStealthDigest(keys.pubKeyHex).recipientDigest,
+          ownerPubKeyHex: keys.pubKeyHex,
+        },
+        {
+          postNote,
+          deposit: (n) => depositExistingNote(address, n, signTx, setBusy),
+        }
+      );
       setAmount("");
       setPanel(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(
+        e instanceof TxOutcomeUnknown
+          ? "The network has not confirmed this deposit yet. It shows as arriving until it does."
+          : e instanceof Error
+          ? e.message
+          : String(e)
+      );
     } finally {
+      refresh(address);
+      startWatch(address);
       setBusy("");
     }
   }
 
-  /** Flip any pending note the indexer has now placed to ready, recording its
-   *  leaf index. */
+  /** Import deliveries and backups, then reconcile with the chain: arriving
+   *  funds the indexer has placed become ready, undelivered payments retry. */
   async function syncPending() {
     setBusy("Checking");
     try {
       if (keys) await importDelivered(keys, address);
-      for (const s of listNotes(address)) {
-        if (s.status !== "pending") continue;
-        const path = await fetchPath(noteCommitment(s.note));
-        if (path) {
-          updateNote(address, s.note.secret, {
-            status: "ready",
-            leafIndex: leafIndexFromPathIndices(path.pathIndices),
-          });
-        }
-      }
+      await reconcilePool(address, realReconcileDeps(address));
       refresh(address);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -179,7 +191,9 @@ export default function PoolWallet() {
 
   const balances = balanceByToken(address);
   const entries = Object.entries(balances);
-  const live = notes.filter((n) => n.status !== "spent");
+  const live = notes.filter(
+    (n) => n.status === "pending" || n.status === "ready" || n.status === "sending"
+  );
   const ready = live.filter((n) => n.status === "ready");
   const pill =
     "rounded-full px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50";
@@ -279,7 +293,7 @@ export default function PoolWallet() {
                       {fmt(s.note.value)} {labelFor(s.note.tokenId)}
                     </p>
                     <p className="text-xs text-graphite">
-                      {s.status === "pending" ? "Arriving" : "Ready"}
+                      {s.status === "pending" ? "Arriving" : s.status === "sending" ? "Sending" : "Ready"}
                     </p>
                   </div>
                   <button
