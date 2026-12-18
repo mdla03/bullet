@@ -304,7 +304,7 @@ export default function PoolWallet() {
         <ol className="space-y-3">
           {[
             ["Add funds", "Moving money in is public: your address and the amount show on-chain."],
-            ["Send", "Payments inside the private balance show no amount and no recipient."],
+            ["Send", "Payments inside the private balance don't show the amount."],
             ["Withdraw", "Moving money out is public again."],
           ].map(([t, d], i) => (
             <li key={t} className="flex gap-3">
