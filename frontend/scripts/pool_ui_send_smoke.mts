@@ -19,7 +19,7 @@ process.env.NEXT_PUBLIC_JOINSPLIT_ZKEY = fileURLToPath(
 const { keypairFromEnv, localSigner } = await import("./_e2e_lib.mjs");
 const { fundPool, transferNote, withdrawNote } = await import("../src/lib/pool_ops");
 const { fetchPath } = await import("../src/lib/pool_path");
-const { noteCommitment } = await import("../src/lib/pool_note");
+const { newNote, noteCommitment } = await import("../src/lib/pool_note");
 
 const SENDER = keypairFromEnv("E2E_SENDER_SECRET");
 const RECIP = keypairFromEnv("E2E_RECIP_1_SECRET");
@@ -48,18 +48,18 @@ console.log(`fund tx ${txHash}`);
 await waitIndexed(noteCommitment(note));
 console.log("funded note indexed");
 
-const recipientDigest = randomFr();
-const { txHash: transferTx, recipientNote, changeNote } = await transferNote(
+const recipientNote = newNote(randomFr(), SEND, TOKEN);
+const changeNote = newNote(note.recipientDigest, FUND - SEND, TOKEN);
+const transferTx = await transferNote(
   SENDER.publicKey(),
   note,
-  recipientDigest,
-  SEND,
-  randomFr(),
+  recipientNote,
+  changeNote,
   sign,
   (s) => console.log(`  ${s}…`)
 );
 console.log(`transfer tx ${transferTx} (amount hidden)`);
-console.log(`  recipient note ${SEND} stroops, change ${changeNote ? (note.value - SEND).toString() : "0"} stroops`);
+console.log(`  recipient note ${SEND} stroops, change ${changeNote.value} stroops`);
 
 await waitIndexed(noteCommitment(recipientNote));
 console.log("recipient note indexed");
