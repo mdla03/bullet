@@ -6,7 +6,7 @@ Sending crypto on Stellar leaves a public trail. Every transaction creates a vis
 
 ## Vision
 
-A world where sending money on Stellar is as private as handing someone cash. Bullet is the foundation for a full shielded payment layer on Stellar, starting with unlinkable fixed-denomination notes today and evolving toward encrypted balances with Pedersen commitments and range proofs. The long-term goal is private, compliant payments at scale, with selective disclosure so users can prove payments to auditors without making them public.
+A world where sending money on Stellar is as private as handing someone cash. Bullet is the foundation for a full shielded payment layer on Stellar, starting today with unlinkable deposit and claim notes, plus a private balance where payments do not show the amount. The long-term goal is private, compliant payments at scale, with selective disclosure so users can prove payments to auditors without making them public.
 
 ## Purpose
 
@@ -21,6 +21,7 @@ We built Bullet because privacy is a prerequisite for real financial inclusion. 
 ## Features
 
 - **ZK-private claims** -- Groth16 proofs verified on-chain via Soroban's native BLS12-381 host functions. Nothing on-chain connects a deposit to its claim.
+- **Private balance** -- Add funds to the shielded pool, pay a registered handle inside it, and withdraw. The payment inside the pool shows no amount on-chain. Adding and withdrawing funds do.
 - **Social-handle addressing** -- Send to an X handle or email. The resolver maps handles to recipient keys. No wallet address exchange needed.
 - **Multi-token support** -- USDC, XLM, and USDT. Token ID is bound in the ZK circuit to prevent cross-token drains.
 - **Browser-side proving** -- The secret never leaves the browser. snarkjs generates Groth16 proofs in-browser via WASM in ~15-30 seconds.
@@ -296,7 +297,9 @@ Five public inputs `[root, nullifier, recipientDigest, amount, tokenId]` are ver
 
 ### Honest privacy limits
 
-- **Fixed denominations, not encrypted balances.** Amounts are standardized (1, 10, 50, 100 USDC), not hidden. Privacy comes from every payment looking the same size. Encrypted balances are future work.
+- **Deposit and claim show the amount.** Any amount can be sent, and both transactions show it, so an unusual amount can pair them.
+- **A private balance hides the amount only inside the pool.** Adding funds and withdrawing show your address and the amount on-chain. Using a different amount for each makes them harder to match.
+- **A private payment is not anonymous.** The sender signs the transaction, so their address is visible. The recipient's inbox entry can be matched to it by time.
 - **Anonymity scales with pool size.** At demo scale the set is small.
 - **Merkle root posted by a relayer.** On-chain Poseidon insertion exceeds the per-tx budget, so the tree is built off-chain and an admin posts roots. Decentralizing this is future work.
 - **Trusted setup is single-contributor.** Production path is an MPC ceremony.
