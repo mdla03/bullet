@@ -14,6 +14,19 @@ export interface ClaimPayload {
   /** X25519 ephemeral pubkey (hex) used for stealth ECDH derivation of
    * recipientDigest. Present in inbox notes; omitted from URL links. */
   ephemeralPubkey?: string;
+  /** Discriminator. Absent/"claim" = an ordinary claim note (the inbox claims
+   * it). "pool" = a shielded-pool note delivered to the recipient, which their
+   * pool wallet imports as a spendable balance and the claim inbox ignores. A
+   * pool note reuses secret/recipientDigest/amount/tokenId and adds leafIndex;
+   * it is never put in a URL. */
+  kind?: "claim" | "pool";
+  /** Pool notes only: the tree position, once the indexer has placed it. */
+  leafIndex?: number;
+  /** Pool notes only. Set on the sender's own encrypted backup of a note made
+   *  for someone else: the recipient's Bullet pubkey (hex) it must be delivered
+   *  to. Recovery restores it as an outgoing delivery, never as the sender's
+   *  balance. Never set on the copy delivered to the recipient. */
+  deliverTo?: string;
 }
 
 /** Only these three fields travel in the URL. Everything else is a known
