@@ -105,7 +105,16 @@ export async function reconcilePool(
         updateNote(address, source.note.secret, { status: "ready" });
         r.released++;
       }
+      // Decided: this send's source has been released or marked spent, so the
+      // record is finished whatever the chain shows later. It has to leave
+      // in-flight here. A released note can be picked by a NEW send, and if
+      // this record were still in-flight, the branch above would fire again on
+      // that later send's "sending" source and unlock it mid-flight.
+      updateOutgoing(address, o.recipientNote.secret, { state: "dead" });
+      continue;
     }
+    // No local source to decide from (a record restored on a fresh browser).
+    // Keep watching for the recipient leaf until the window closes.
     if (age > OUTGOING_WATCH_MS) updateOutgoing(address, o.recipientNote.secret, { state: "dead" });
   }
 
