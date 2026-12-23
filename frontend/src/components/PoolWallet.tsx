@@ -43,6 +43,7 @@ export default function PoolWallet() {
   const [keys, setKeys] = useState<BulletKeys | null>(null);
   const [notes, setNotes] = useState<StoredNote[]>([]);
   const [busy, setBusy] = useState("");
+  const [withdrawingSecret, setWithdrawingSecret] = useState("");
   const [error, setError] = useState("");
 
   const [tokenId, setTokenId] = useState(1);
@@ -160,14 +161,22 @@ export default function PoolWallet() {
 
   async function doWithdraw(s: StoredNote) {
     setError("");
-    setBusy("Withdrawing");
+    setWithdrawingSecret(s.note.secret);
+    setBusy("Preparing");
     try {
       const txHash = await withdrawNote(address, s.note, address, signTx, setBusy);
       updateNote(address, s.note.secret, { status: "spent", spentTx: txHash });
       refresh(address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(
+        e instanceof TxOutcomeUnknown
+          ? "The withdrawal may still land. Check your balance in a few minutes before retrying."
+          : e instanceof Error
+          ? e.message
+          : String(e)
+      );
     } finally {
+      setWithdrawingSecret("");
       setBusy("");
     }
   }
@@ -286,23 +295,28 @@ export default function PoolWallet() {
               {live.map((s) => (
                 <li
                   key={s.note.secret}
-                  className="flex items-center justify-between rounded-xl border border-fog px-3 py-2"
+                  className="space-y-2 rounded-xl border border-fog px-3 py-2"
                 >
-                  <div>
-                    <p className="text-sm font-bold tracking-tight">
-                      {fmt(s.note.value)} {labelFor(s.note.tokenId)}
-                    </p>
-                    <p className="text-xs text-graphite">
-                      {s.status === "pending" ? "Arriving" : s.status === "sending" ? "Sending" : "Ready"}
-                    </p>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold tracking-tight">
+                        {fmt(s.note.value)} {labelFor(s.note.tokenId)}
+                      </p>
+                      <p className="text-xs text-graphite">
+                        {s.status === "pending" ? "Arriving" : s.status === "sending" ? "Sending" : "Ready"}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => doWithdraw(s)}
+                      disabled={!!busy || s.status !== "ready"}
+                      className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
+                    >
+                      Withdraw
+                    </button>
                   </div>
-                  <button
-                    onClick={() => doWithdraw(s)}
-                    disabled={!!busy || s.status !== "ready"}
-                    className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
-                  >
-                    {busy === "Withdrawing" ? "Withdrawing" : "Withdraw"}
-                  </button>
+                  {withdrawingSecret === s.note.secret && busy && (
+                    <p className="font-mono text-xs text-graphite">{busy}&hellip;</p>
+                  )}
                 </li>
               ))}
             </ul>

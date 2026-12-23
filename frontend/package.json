@@ -8,9 +8,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "tsx --test src/lib/trustline.test.ts src/lib/walletconnect.test.ts src/lib/unlock_cache.test.ts src/lib/freighter.test.ts src/lib/telegram-widget.test.ts src/lib/dashboard_filters.test.ts src/lib/dashboard_metrics.test.ts src/lib/pool_note.test.ts src/lib/pool_wallet.test.ts src/lib/pool_recover.test.ts src/lib/pool_send.test.ts src/lib/pool_fund.test.ts src/lib/pool_reconcile.test.ts src/lib/tx_submit.test.ts src/lib/payout_round.test.ts"
+    "test": "tsx --test src/lib/trustline.test.ts src/lib/walletconnect.test.ts src/lib/unlock_cache.test.ts src/lib/freighter.test.ts src/lib/telegram-widget.test.ts src/lib/dashboard_filters.test.ts src/lib/dashboard_metrics.test.ts src/lib/pool_note.test.ts src/lib/pool_wallet.test.ts src/lib/pool_recover.test.ts src/lib/pool_send.test.ts src/lib/pool_fund.test.ts src/lib/pool_reconcile.test.ts src/lib/tx_submit.test.ts src/lib/payout_round.test.ts src/lib/wallet_kit.test.ts"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "^2.8.0",
     "@noble/curves": "1.9.7",
     "@stellar/freighter-api": "^6.0.1",
     "@stellar/stellar-base": "^15.0.0",

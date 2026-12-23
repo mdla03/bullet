@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { freighterAccessState, freighterRequestAccess } from "@/lib/freighter";
 import { ExternalLinkIcon, LoaderIcon, WalletIcon } from "@/components/icons";
+import { ConnectWallet } from "@/components/ConnectWallet";
+import type { SignMsg, SignTx } from "@/lib/wallet_kit";
 
 export type FreighterGateState = "checking" | "ready" | "needs-connect" | "not-installed";
 
@@ -71,8 +73,20 @@ export function InstallFreighterLink() {
 export function FreighterGate({
   state,
   heading = "Connect wallet",
+  allowLobstr = false,
+  onLobstrConnect,
   ...button
-}: { state: FreighterGateState; heading?: string } & Parameters<typeof ConnectFreighterButton>[0]) {
+}: {
+  state: FreighterGateState;
+  heading?: string;
+  /** When true, show the multi-wallet ConnectWallet screen instead of the
+   *  Freighter-only gate. Existing callers leave this unset (false). */
+  allowLobstr?: boolean;
+  onLobstrConnect?: (address: string, signTransaction: SignTx, signMessage?: SignMsg) => void;
+} & Parameters<typeof ConnectFreighterButton>[0]) {
+  if (allowLobstr && onLobstrConnect) {
+    return <ConnectWallet heading={heading} onConnect={onLobstrConnect} />;
+  }
   const missing = state === "not-installed";
   return (
     <div className="space-y-4 rounded-2xl border border-fog bg-white p-6">
