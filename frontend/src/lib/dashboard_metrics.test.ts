@@ -11,8 +11,6 @@ const RAW: RawMetrics = {
   transactions: 40,
   sends: 25,
   claims: 15,
-  pool_funds: 4,
-  pool_withdrawals: 2,
   active_accounts: 9,
   volume: { "1": 5_000_000, "0": 120_000_000 },
   daily: [{ date: "2026-10-01", sends: 2, claims: 1 }],

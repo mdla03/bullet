@@ -494,16 +494,15 @@ app.post("/activity", requireAuth, async (req: Request, res: Response) => {
     tokenId?: number;
     noteId?: string;
   };
-  const VALID_TYPES: store.ActivityType[] = ["send", "claim", "fund", "withdraw", "transact"];
-  if (!VALID_TYPES.includes(type as store.ActivityType))
-    return void badRequest(res, "type must be send, claim, fund, withdraw, or transact");
+  if (type !== "send" && type !== "claim")
+    return void badRequest(res, "type must be 'send' or 'claim'");
   if (typeof amount !== "number" || amount <= 0)
     return void badRequest(res, "amount must be a positive number (stroops)");
   if (noteId !== undefined && !UUID_RE.test(noteId))
     return void badRequest(res, "noteId must be a uuid");
 
   const ok = await store.insertActivity(userId, {
-    type: type as store.ActivityType,
+    type,
     amount,
     token_id: typeof tokenId === "number" ? tokenId : 0,
     tx_hash: txHash,

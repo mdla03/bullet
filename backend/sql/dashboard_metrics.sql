@@ -25,12 +25,10 @@ stable
 as $$
 with totals as (
   select
-    count(*) filter (where type in ('send', 'claim'))  as transactions,
-    count(*) filter (where type = 'send')              as sends,
-    count(*) filter (where type = 'claim')             as claims,
-    count(*) filter (where type = 'fund')              as pool_funds,
-    count(*) filter (where type = 'withdraw')          as pool_withdrawals,
-    count(distinct user_id)                            as active_accounts
+    count(*)                                          as transactions,
+    count(*) filter (where type = 'send')             as sends,
+    count(*) filter (where type = 'claim')            as claims,
+    count(distinct user_id)                           as active_accounts
   from public.activity
 ),
 volume as (
@@ -119,12 +117,10 @@ select jsonb_build_object(
   'users',           (select count(*) from public.profiles),
   'unclaimed_notes', (select count(*) from public.notes where claimed_at is null),
   'pending_invites', (select count(*) from public.pending_invites),
-  'transactions',      t.transactions,
-  'sends',             t.sends,
-  'claims',            t.claims,
-  'pool_funds',        t.pool_funds,
-  'pool_withdrawals',  t.pool_withdrawals,
-  'active_accounts',   t.active_accounts,
+  'transactions',    t.transactions,
+  'sends',           t.sends,
+  'claims',          t.claims,
+  'active_accounts', t.active_accounts,
   'volume',          coalesce(v.v, '{}'::jsonb),
   'daily',           coalesce(d.rows, '[]'::jsonb),
   'dau',             ac.dau,
