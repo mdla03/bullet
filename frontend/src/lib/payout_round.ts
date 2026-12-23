@@ -119,6 +119,57 @@ export interface RoundSummary {
   totalStroops: bigint;
 }
 
+export type PaymentStatus = "pending" | "sending" | "sent" | "failed";
+
+export interface RoundPayment {
+  row: RoundRow;
+  check: HandleCheck;
+  status: PaymentStatus;
+  txHash?: string;
+  error?: string;
+}
+
+export interface SendOneDeps {
+  sendOne: (row: RoundRow, check: HandleCheck) => Promise<{ txHash: string }>;
+  onProgress: (payments: RoundPayment[]) => void;
+}
+
+/** Send each payable row sequentially, one at a time. Calls onProgress after
+ *  each row settles. Returns the final RoundPayment[]. */
+export async function sendRound(
+  rows: RoundRow[],
+  checks: Map<string, HandleCheck>,
+  { sendOne, onProgress }: SendOneDeps
+): Promise<RoundPayment[]> {
+  const payments: RoundPayment[] = rows
+    .filter((r) => {
+      const status = checks.get(handleKey(r.handle))?.status;
+      return r.stroops !== undefined && (status === "registered" || status === "invite");
+    })
+    .map((r) => ({
+      row: r,
+      check: checks.get(handleKey(r.handle))!,
+      status: "pending" as PaymentStatus,
+    }));
+
+  for (let i = 0; i < payments.length; i++) {
+    payments[i] = { ...payments[i], status: "sending" };
+    onProgress([...payments]);
+    try {
+      const { txHash } = await sendOne(payments[i].row, payments[i].check);
+      payments[i] = { ...payments[i], status: "sent", txHash };
+    } catch (e) {
+      payments[i] = {
+        ...payments[i],
+        status: "failed",
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+    onProgress([...payments]);
+  }
+  return payments;
+}
+
 /** Totals only the lines that could be sent. */
 export function summarize(rows: RoundRow[], checks: Map<string, HandleCheck>): RoundSummary {
   const s: RoundSummary = { payable: 0, blocked: 0, invites: 0, totalStroops: 0n };

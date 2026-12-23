@@ -5,9 +5,11 @@ import {
   checkHandles,
   classify,
   parseRound,
+  sendRound,
   summarize,
   type HandleCheck,
   type ResolverReply,
+  type RoundPayment,
 } from "./payout_round";
 
 const XLM = TOKENS[1];
@@ -80,6 +82,89 @@ test("checkHandles caches answers but retries a handle it could not check", asyn
   assert.equal(first.get("down")?.status, "unchecked");
   await checkHandles(rows, cache, { resolve, sleep: noSleep });
   assert.deepEqual(calls, ["ok", "down", "down"]);
+});
+
+test("sendRound sends payable rows sequentially and reports progress", async () => {
+  const rows = parseRound("a,1\nb,2\nbad,nope", XLM);
+  const checks = new Map<string, HandleCheck>([
+    ["a", { status: "registered" }],
+    ["b", { status: "invite" }],
+    // "bad" has no check entry (error row: no stroops)
+  ]);
+  const order: string[] = [];
+  const progressSnapshots: string[][] = [];
+  const result = await sendRound(rows, checks, {
+    sendOne: async (row) => {
+      order.push(row.handle);
+      return { txHash: `hash-${row.handle}` };
+    },
+    onProgress: (p) => progressSnapshots.push(p.map((x) => x.status)),
+  });
+  // Only a and b are payable; bad has no stroops so it is excluded.
+  assert.deepEqual(order, ["a", "b"]);
+  assert.equal(result.length, 2);
+  assert.equal(result[0].status, "sent");
+  assert.equal(result[0].txHash, "hash-a");
+  assert.equal(result[1].status, "sent");
+  assert.equal(result[1].txHash, "hash-b");
+  // Progress: for each row we get a "sending" snapshot then a "sent" snapshot.
+  assert.deepEqual(progressSnapshots[0], ["sending", "pending"]);
+  assert.deepEqual(progressSnapshots[1], ["sent", "pending"]);
+  assert.deepEqual(progressSnapshots[2], ["sent", "sending"]);
+  assert.deepEqual(progressSnapshots[3], ["sent", "sent"]);
+});
+
+test("sendRound marks a row failed when sendOne throws and continues", async () => {
+  const rows = parseRound("a,1\nb,2", XLM);
+  const checks = new Map<string, HandleCheck>([
+    ["a", { status: "registered" }],
+    ["b", { status: "registered" }],
+  ]);
+  const result = await sendRound(rows, checks, {
+    sendOne: async (row) => {
+      if (row.handle === "a") throw new Error("network error");
+      return { txHash: "hash-b" };
+    },
+    onProgress: () => {},
+  });
+  assert.equal(result[0].status, "failed");
+  assert.ok(result[0].error?.includes("network error"));
+  assert.equal(result[1].status, "sent");
+  assert.equal(result[1].txHash, "hash-b");
+});
+
+test("sendRound skips rows blocked by parse errors or bad checks", async () => {
+  // "nope" has no stroops; "c" has unchecked status.
+  const rows = parseRound("a,1\nnope,bad\nc,3", XLM);
+  const checks = new Map<string, HandleCheck>([
+    ["a", { status: "registered" }],
+    ["c", { status: "unchecked", reason: "offline" }],
+  ]);
+  const called: string[] = [];
+  const result = await sendRound(rows, checks, {
+    sendOne: async (row) => { called.push(row.handle); return { txHash: "h" }; },
+    onProgress: () => {},
+  });
+  assert.deepEqual(called, ["a"]);
+  assert.equal(result.length, 1);
+});
+
+test("sendRound failing guard: failure is detected when sendOne always succeeds", async () => {
+  // This test verifies the failure path is reachable.
+  // Break the guard: if sendOne never throws, failed status never appears.
+  const rows = parseRound("a,1", XLM);
+  const checks = new Map<string, HandleCheck>([["a", { status: "registered" }]]);
+  const result = await sendRound(rows, checks, {
+    sendOne: async () => { throw new Error("forced"); },
+    onProgress: () => {},
+  });
+  assert.equal(result[0].status, "failed");
+  // Confirm: if no throw, status is "sent", not "failed".
+  const result2 = await sendRound(rows, checks, {
+    sendOne: async () => ({ txHash: "ok" }),
+    onProgress: () => {},
+  });
+  assert.equal(result2[0].status, "sent");
 });
 
 test("summarize totals only the payable lines", () => {
