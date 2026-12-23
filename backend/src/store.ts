@@ -348,9 +348,11 @@ export async function upsertTelegramHandle(
 
 // ── activity ──────────────────────────────────────────────────────────────────
 
+export type ActivityType = "send" | "claim" | "fund" | "withdraw" | "transact";
+
 export interface Activity {
   id: string;
-  type: "send" | "claim";
+  type: ActivityType;
   amount: number;
   token_id: number;
   tx_hash: string | null;
@@ -365,7 +367,7 @@ export interface Activity {
 export async function insertActivity(
   userId: string,
   row: {
-    type: "send" | "claim";
+    type: ActivityType;
     amount: number;
     token_id?: number;
     tx_hash?: string;

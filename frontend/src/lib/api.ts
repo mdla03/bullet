@@ -43,9 +43,11 @@ export interface MeResponse {
   unreadCount: number;
 }
 
+export type ActivityType = "send" | "claim" | "fund" | "withdraw" | "transact";
+
 export interface ActivityItem {
   id: string;
-  type: "send" | "claim";
+  type: ActivityType;
   amount: number;
   token_id: number;
   tx_hash: string | null;
@@ -56,7 +58,7 @@ export interface ActivityItem {
 }
 
 export async function postActivity(row: {
-  type: "send" | "claim";
+  type: ActivityType;
   amount: number;
   tokenId?: number;
   txHash?: string;
