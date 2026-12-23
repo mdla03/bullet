@@ -196,7 +196,19 @@ export default async function DashboardPage({
             id: "deposits",
             label: "Notes on-chain",
             value: m.deposits,
-            note: "Merkle leaves: deposits and pool outputs",
+            note: "Merkle leaves: pool deposits and outputs",
+          },
+          {
+            id: "pool-funds",
+            label: "Pool funds added",
+            value: m.poolFunds,
+            note: "deposits into private balance",
+          },
+          {
+            id: "pool-withdrawals",
+            label: "Pool withdrawals",
+            value: m.poolWithdrawals,
+            note: "exits from private balance",
           },
           {
             id: "active-accounts",
@@ -235,14 +247,16 @@ export default async function DashboardPage({
       />
 
       <p className="text-xs text-graphite">
-        Two different things are counted here. Transactions, volume and the
-        active-account figures come from what the app recorded as users acted in
-        it. Notes on-chain comes from the contract&apos;s own events. The second
-        can exceed the first, and usually does: a claim taken through a claim
-        link records nothing, and anything transacted against the contract
-        directly is on-chain without ever passing through the app. Read the
-        chain as the authority on what happened, and these counts as the
-        authority on what happened <em>in the app</em>.
+        Three different things are counted here. Transactions (sends and claims),
+        pool funds added, and pool withdrawals all come from what the app recorded
+        as users acted in it. Notes on-chain comes from the contract&apos;s own
+        events and can exceed the app counts: a claim taken through a claim link
+        records nothing, and anything done directly against the contract is
+        on-chain without passing through the app. Pool volume (the hidden-amount
+        transfers inside the pool) is not counted here because the amounts are
+        intentionally kept off the record. Read the chain as the authority on what
+        happened, and these counts as the authority on what happened{" "}
+        <em>in the app</em>.
       </p>
 
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">

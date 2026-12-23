@@ -28,6 +28,8 @@ export interface RawMetrics {
   transactions: number;
   sends: number;
   claims: number;
+  pool_funds: number;
+  pool_withdrawals: number;
   active_accounts: number;
   volume: Record<string, number>;
   daily: { date: string; sends: number; claims: number }[];
@@ -92,6 +94,8 @@ export function mapMetrics(raw: RawMetrics) {
     transactions: raw.transactions,
     sends: raw.sends,
     claims: raw.claims,
+    poolFunds: raw.pool_funds,
+    poolWithdrawals: raw.pool_withdrawals,
     activeAccounts: raw.active_accounts,
     // Already lowest token id first: the keys are integer-like, and JS iterates
     // those in ascending numeric order whatever the json listed them in. A
