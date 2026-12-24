@@ -400,10 +400,10 @@ app.post("/invite/commit", requireAuth, async (req: Request, res: Response) => {
     });
     // Best-effort email delivery when the handle is an email address.
     if (email.isEmail(handle)) {
-      const cp = claimPayload as { secret: string; recipientDigest: string; amount: number };
+      const cp = claimPayload as { secret: string; recipientDigest: string; amount: number; tokenId?: number };
       const link = email.buildClaimLink(cp);
       email
-        .sendClaimEmail(handle, link, Math.round(amount / 10_000_000), days)
+        .sendClaimEmail(handle, link, email.formatAmount(amount, cp.tokenId), days)
         .catch((e: unknown) => {
           console.warn("[email] claim email failed:", String(e).slice(0, 200));
         });
