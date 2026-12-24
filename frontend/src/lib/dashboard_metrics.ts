@@ -3,6 +3,7 @@ import {
   handleTypeForCanonical,
   handleTypeForIdentityProvider,
 } from "@zeekpay/shared";
+import type { ActivityType } from "./api";
 
 /** Every handle type in registry order, so a platform with nothing yet still
  *  shows as a zero rather than vanishing. A missing row and a zero row mean
@@ -40,7 +41,7 @@ export interface RawMetrics {
   handles: Record<string, number>;
   sends_by_handle: Record<string, number>;
   recent: {
-    type: "send" | "claim";
+    type: ActivityType;
     amount: number;
     token_id: number | null;
     tx_hash: string | null;

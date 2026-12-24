@@ -43,7 +43,7 @@ export interface MeResponse {
   unreadCount: number;
 }
 
-export type ActivityType = "send" | "claim" | "fund" | "withdraw" | "transact";
+export type ActivityType = "send" | "claim" | "fund" | "withdraw";
 
 export interface ActivityItem {
   id: string;

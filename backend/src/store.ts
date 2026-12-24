@@ -348,7 +348,7 @@ export async function upsertTelegramHandle(
 
 // ── activity ──────────────────────────────────────────────────────────────────
 
-export type ActivityType = "send" | "claim" | "fund" | "withdraw" | "transact";
+export type ActivityType = "send" | "claim" | "fund" | "withdraw";
 
 export interface Activity {
   id: string;
@@ -384,7 +384,11 @@ export async function insertActivity(
     handle: row.handle ?? null,
     note_id: row.type === "claim" ? row.note_id ?? null : null,
   });
-  return !error;
+  // 23505 on a pool row is activity_pool_tx_idx: this transaction is already
+  // logged (backend/sql/activity_pool_types.sql).
+  const duplicate =
+    error?.code === "23505" && (row.type === "fund" || row.type === "withdraw");
+  return !error || duplicate;
 }
 
 export async function listActivity(userId: string): Promise<Activity[]> {
@@ -392,6 +396,9 @@ export async function listActivity(userId: string): Promise<Activity[]> {
     .from("activity")
     .select("id, type, amount, token_id, tx_hash, handle, note_id, created_at")
     .eq("user_id", userId)
+    // Send history and inbox are the only readers. Pool rows must not push
+    // their sends and claims out of the latest 100.
+    .in("type", ["send", "claim"])
     .order("created_at", { ascending: false })
     .limit(100);
   if (error) return [];

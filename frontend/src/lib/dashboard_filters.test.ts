@@ -69,3 +69,10 @@ test("rejects values that are not of the shape the query expects", () => {
 test("takes the first value when a param is repeated", () => {
   assert.equal(readFilters({ type: ["send", "claim"] }).type, "send");
 });
+
+test("every activity type filters, and nothing else does", () => {
+  for (const type of ["send", "claim", "fund", "withdraw"]) {
+    assert.equal(readFilters({ type }).type, type);
+  }
+  assert.equal(readFilters({ type: "transact" }).type, "");
+});

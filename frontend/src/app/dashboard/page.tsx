@@ -8,6 +8,7 @@ import {
   readFilters,
   type TxFilters,
 } from "@/lib/dashboard_filters";
+import type { ActivityType } from "@/lib/api";
 import {
   HANDLE_TYPES,
   mapMetrics,
@@ -33,7 +34,7 @@ const explorerTx = (hash: string) =>
   `https://stellar.expert/explorer/${NETWORK}/tx/${hash}`;
 
 interface ActivityRow {
-  type: "send" | "claim";
+  type: ActivityType;
   amount: number;
   token_id: number | null;
   tx_hash: string | null;
@@ -196,7 +197,7 @@ export default async function DashboardPage({
             id: "deposits",
             label: "Notes on-chain",
             value: m.deposits,
-            note: "Merkle leaves: pool deposits and outputs",
+            note: "Merkle leaves: deposits and pool outputs",
           },
           {
             id: "pool-funds",
@@ -247,16 +248,15 @@ export default async function DashboardPage({
       />
 
       <p className="text-xs text-graphite">
-        Three different things are counted here. Transactions (sends and claims),
-        pool funds added, and pool withdrawals all come from what the app recorded
-        as users acted in it. Notes on-chain comes from the contract&apos;s own
-        events and can exceed the app counts: a claim taken through a claim link
-        records nothing, and anything done directly against the contract is
-        on-chain without passing through the app. Pool volume (the hidden-amount
-        transfers inside the pool) is not counted here because the amounts are
-        intentionally kept off the record. Read the chain as the authority on what
-        happened, and these counts as the authority on what happened{" "}
-        <em>in the app</em>.
+        Transactions, volume and the active-account figures count the sends and
+        claims the app recorded as users acted in it. Pool funds added and pool
+        withdrawals are recorded the same way and counted separately. Notes
+        on-chain comes from the contract&apos;s own events and can exceed the app
+        counts: a claim taken through a claim link records nothing, and anything
+        done directly against the contract is on-chain without passing through
+        the app. Transfers inside the pool are not recorded, because their
+        amounts are hidden. Read the chain as the authority on what happened,
+        and these counts as the authority on what happened <em>in the app</em>.
       </p>
 
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
@@ -299,7 +299,7 @@ export default async function DashboardPage({
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
         <h2 className="text-sm font-medium">Volume by asset</h2>
         <div className="flex flex-wrap gap-8">
-          {m.volume.length === 0 && <p className="text-sm text-graphite">No activity yet.</p>}
+          {m.volume.length === 0 && <p className="text-sm text-graphite">No sends or claims yet.</p>}
           {m.volume.map(([id, amount]) => (
             <div key={id}>
               <div className="text-2xl font-bold tracking-tight">
@@ -315,7 +315,7 @@ export default async function DashboardPage({
 
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-medium">Recent transactions</h2>
+          <h2 className="text-sm font-medium">Recent activity</h2>
           <Link
             href="/dashboard?tab=transactions"
             className="text-xs text-signal hover:underline"
@@ -324,7 +324,7 @@ export default async function DashboardPage({
           </Link>
         </div>
         {m.recent.length === 0 ? (
-          <p className="text-sm text-graphite">No transactions yet.</p>
+          <p className="text-sm text-graphite">No activity yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left font-mono text-xs">
@@ -367,8 +367,8 @@ export default async function DashboardPage({
 
       <p className="text-xs text-graphite">
         Deposits come from the indexer, which only writes a leaf after a confirmed on-chain
-        deposit event. Sends and claims are logged by the app when a transaction succeeds, so
-        they can undercount a transaction sent outside the app.
+        deposit event. Sends, claims, pool funds and pool withdrawals are logged by the app when a
+        transaction succeeds, so they can undercount transactions made outside the app.
       </p>
     </div>
   );
@@ -377,7 +377,7 @@ export default async function DashboardPage({
 function Tabs({ active }: { active: "overview" | "transactions" }) {
   const tabs = [
     { id: "overview", label: "Overview", href: "/dashboard" },
-    { id: "transactions", label: "Transactions", href: "/dashboard?tab=transactions" },
+    { id: "transactions", label: "Activity", href: "/dashboard?tab=transactions" },
   ];
   return (
     <nav className="flex gap-2">
@@ -437,6 +437,8 @@ function TransactionsTab({
             { value: "", label: "All" },
             { value: "send", label: "Sends" },
             { value: "claim", label: "Claims" },
+            { value: "fund", label: "Funds" },
+            { value: "withdraw", label: "Withdrawals" },
           ]}
         />
         <Segmented
@@ -481,7 +483,7 @@ function TransactionsTab({
       </form>
 
       <p className="text-xs text-graphite">
-        {total.toLocaleString()} transaction{total === 1 ? "" : "s"} match
+        {total.toLocaleString()} record{total === 1 ? "" : "s"} match
         {total === 1 ? "es" : ""}
         {rows.length > 0 && total > PAGE_SIZE
           ? ` · showing ${(start + 1).toLocaleString()}–${(start + rows.length).toLocaleString()}`
@@ -489,7 +491,7 @@ function TransactionsTab({
       </p>
 
       {rows.length === 0 ? (
-        <p className="text-sm text-graphite">No transactions match these filters.</p>
+        <p className="text-sm text-graphite">No activity matches these filters.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left font-mono text-xs">

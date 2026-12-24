@@ -14,6 +14,9 @@
 --
 -- Apply in the Supabase SQL editor. Service-role only, like the tables it
 -- reads. Safe to re-run.
+--
+-- Deploy order: 1. activity_pool_types.sql, 2. this file. Run both before the
+-- code ships.
 
 create or replace function public.dashboard_metrics(
   days integer default 14,
@@ -30,7 +33,7 @@ with totals as (
     count(*) filter (where type = 'claim')             as claims,
     count(*) filter (where type = 'fund')              as pool_funds,
     count(*) filter (where type = 'withdraw')          as pool_withdrawals,
-    count(distinct user_id)                            as active_accounts
+    count(distinct user_id) filter (where type in ('send', 'claim')) as active_accounts
   from public.activity
 ),
 volume as (
@@ -38,6 +41,7 @@ volume as (
   from (
     select token_id, sum(amount) as total
     from public.activity
+    where type in ('send', 'claim')
     group by token_id
   ) t
 ),
@@ -68,6 +72,7 @@ active as (
     count(distinct user_id)                                                       as mau
   from public.activity
   where created_at >= now() - (mau_days || ' days')::interval
+    and type in ('send', 'claim')
 ),
 -- Every distinct address the project has seen, current or since replaced.
 -- `previous` keeps the wallets an account switched away from, and notes
