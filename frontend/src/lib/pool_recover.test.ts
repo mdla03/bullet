@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import type { ClaimPayload } from "./claim_link";
 import { noteCommitment, noteNullifier, type PoolNote } from "./pool_note";
 import { recoverPoolNotes, selfNotePayload, type RecoverDeps } from "./pool_recover";
-import { listNotes, balanceByToken } from "./pool_wallet";
+import { addNote, listNotes, balanceByToken } from "./pool_wallet";
 
 const store = new Map<string, string>();
 (globalThis as unknown as { localStorage: Storage }).localStorage = {
@@ -82,6 +82,27 @@ test("a locally held note spent elsewhere is reconciled to spent", async () => {
   await recoverPoolNotes(ADDR, deps([selfNotePayload(noteA)], { isSpent: async () => true }));
   assert.equal(listNotes(ADDR).length, 1);
   assert.equal(listNotes(ADDR)[0].status, "spent");
+});
+
+test("registry down: a local ready note spent on-chain is still marked spent", async () => {
+  for (const note of [noteA, noteB]) {
+    addNote(ADDR, { note, status: "ready", createdAt: "2026-10-01T00:00:00Z" });
+  }
+  await assert.rejects(
+    () =>
+      recoverPoolNotes(
+        ADDR,
+        deps([], {
+          fetchPayloads: async () => {
+            throw new Error("registry down");
+          },
+          isSpent: async (n) => n.secret === "1111",
+        })
+      ),
+    /registry down/
+  );
+  assert.equal(listNotes(ADDR).find((s) => s.note.secret === "1111")!.status, "spent");
+  assert.deepEqual(balanceByToken(ADDR), { 0: 7_000_000n });
 });
 
 test("non-pool payloads are ignored; commitment is what dedupes", async () => {
