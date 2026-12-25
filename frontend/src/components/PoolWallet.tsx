@@ -6,7 +6,7 @@ import { deriveStealthDigest } from "@/lib/stealth";
 import { recoverPoolNotes } from "@/lib/pool_recover";
 import { depositExistingNote, withdrawNote } from "@/lib/pool_ops";
 import { poolFund } from "@/lib/pool_fund";
-import { settleWithdrawError } from "@/lib/pool_withdraw";
+import { settleWithdrawError, WITHDRAW_LANDED } from "@/lib/pool_withdraw";
 import { reconcilePool } from "@/lib/pool_reconcile";
 import { realReconcileDeps, watchPool } from "@/lib/pool_send_deps";
 import { TxOutcomeUnknown } from "@/lib/tx_submit";
@@ -328,8 +328,12 @@ export default function PoolWallet() {
 
       {error && (
         <p
-          role="alert"
-          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+          role={error === WITHDRAW_LANDED ? "status" : "alert"}
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            error === WITHDRAW_LANDED
+              ? "border-fog bg-white text-ink"
+              : "border-red-300 bg-red-50 text-red-700"
+          }`}
         >
           {error}
         </p>
