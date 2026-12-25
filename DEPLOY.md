@@ -484,8 +484,8 @@ assumed:
   fetch the route HTML, extract the `/_next/static/chunks/*.js` paths, and
   grep for `C[A-Z2-7]{55}`. Contract id and all three SAC ids were correct.
 - **Railway backend.** `/health` returns only `{"ok": true}` unless
-  `HEALTH_DEBUG=1`, so infer instead. The indexer cursor advances to chain
-  latest every poll even with zero inserts, which proves both
+  `HEALTH_DEBUG=1`, so infer instead. The indexer cursor follows chain
+  latest (12 ledgers behind) even with zero inserts, which proves both
   `ZEEKPAY_CONTRACT_ID` and `ZEEKPAY_ADMIN_KEY` are set (`indexer.ts` disables
   the loop otherwise). To prove the key is the *right* one, decode a recent
   `post_root`: [`5772880a...`](https://stellar.expert/explorer/testnet/tx/5772880ae16fe82fef07aca4f0583d57a0f118d69766053b85c7ac361fbe75db)
