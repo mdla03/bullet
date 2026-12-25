@@ -1,5 +1,9 @@
+import type { ActivityType } from "./api";
+
 /** Filters the dashboard transactions tab understands, straight off the query
  *  string. Kept out of the page so the sanitising below is testable. */
+const TYPE_FILTERS: string[] = ["send", "claim", "fund", "withdraw"] satisfies ActivityType[];
+
 export interface TxFilters {
   type: string;
   token: string;
@@ -25,7 +29,7 @@ export function readFilters(
   const one = (k: string) => (Array.isArray(sp[k]) ? sp[k][0] : sp[k]) ?? "";
   const type = one("type");
   return {
-    type: type === "send" || type === "claim" ? type : "",
+    type: TYPE_FILTERS.includes(type) ? type : "",
     token: /^\d+$/.test(one("token")) ? one("token") : "",
     from: /^\d{4}-\d{2}-\d{2}$/.test(one("from")) ? one("from") : "",
     to: /^\d{4}-\d{2}-\d{2}$/.test(one("to")) ? one("to") : "",

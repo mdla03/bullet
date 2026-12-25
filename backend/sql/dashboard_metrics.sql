@@ -14,6 +14,9 @@
 --
 -- Apply in the Supabase SQL editor. Service-role only, like the tables it
 -- reads. Safe to re-run.
+--
+-- Deploy order: 1. activity_pool_types.sql, 2. this file. Run both before the
+-- code ships.
 
 create or replace function public.dashboard_metrics(
   days integer default 14,
@@ -25,10 +28,12 @@ stable
 as $$
 with totals as (
   select
-    count(*)                                          as transactions,
-    count(*) filter (where type = 'send')             as sends,
-    count(*) filter (where type = 'claim')            as claims,
-    count(distinct user_id)                           as active_accounts
+    count(*) filter (where type in ('send', 'claim'))  as transactions,
+    count(*) filter (where type = 'send')              as sends,
+    count(*) filter (where type = 'claim')             as claims,
+    count(*) filter (where type = 'fund')              as pool_funds,
+    count(*) filter (where type = 'withdraw')          as pool_withdrawals,
+    count(distinct user_id) filter (where type in ('send', 'claim')) as active_accounts
   from public.activity
 ),
 volume as (
@@ -36,6 +41,7 @@ volume as (
   from (
     select token_id, sum(amount) as total
     from public.activity
+    where type in ('send', 'claim')
     group by token_id
   ) t
 ),
@@ -66,6 +72,7 @@ active as (
     count(distinct user_id)                                                       as mau
   from public.activity
   where created_at >= now() - (mau_days || ' days')::interval
+    and type in ('send', 'claim')
 ),
 -- Every distinct address the project has seen, current or since replaced.
 -- `previous` keeps the wallets an account switched away from, and notes
@@ -117,10 +124,12 @@ select jsonb_build_object(
   'users',           (select count(*) from public.profiles),
   'unclaimed_notes', (select count(*) from public.notes where claimed_at is null),
   'pending_invites', (select count(*) from public.pending_invites),
-  'transactions',    t.transactions,
-  'sends',           t.sends,
-  'claims',          t.claims,
-  'active_accounts', t.active_accounts,
+  'transactions',      t.transactions,
+  'sends',             t.sends,
+  'claims',            t.claims,
+  'pool_funds',        t.pool_funds,
+  'pool_withdrawals',  t.pool_withdrawals,
+  'active_accounts',   t.active_accounts,
   'volume',          coalesce(v.v, '{}'::jsonb),
   'daily',           coalesce(d.rows, '[]'::jsonb),
   'dau',             ac.dau,
