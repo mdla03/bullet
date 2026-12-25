@@ -6,6 +6,7 @@ import { deriveStealthDigest } from "@/lib/stealth";
 import { recoverPoolNotes } from "@/lib/pool_recover";
 import { depositExistingNote, withdrawNote } from "@/lib/pool_ops";
 import { poolFund } from "@/lib/pool_fund";
+import { settleWithdrawError, WITHDRAW_LANDED } from "@/lib/pool_withdraw";
 import { reconcilePool } from "@/lib/pool_reconcile";
 import { realReconcileDeps, watchPool } from "@/lib/pool_send_deps";
 import { TxOutcomeUnknown } from "@/lib/tx_submit";
@@ -43,6 +44,8 @@ export default function PoolWallet() {
   const [keys, setKeys] = useState<BulletKeys | null>(null);
   const [notes, setNotes] = useState<StoredNote[]>([]);
   const [busy, setBusy] = useState("");
+  const [funding, setFunding] = useState(false);
+  const [withdrawingSecret, setWithdrawingSecret] = useState("");
   const [error, setError] = useState("");
 
   const [tokenId, setTokenId] = useState(1);
@@ -109,6 +112,7 @@ export default function PoolWallet() {
     const stroops = toStroops(amount);
     if (!stroops) return void setError("Enter an amount.");
     setError("");
+    setFunding(true);
     setBusy("Adding funds");
     try {
       // The note is saved and backed up before the deposit; a failed deposit
@@ -139,6 +143,7 @@ export default function PoolWallet() {
     } finally {
       refresh(address);
       startWatch(address);
+      setFunding(false);
       setBusy("");
     }
   }
@@ -146,28 +151,31 @@ export default function PoolWallet() {
   /** Import deliveries and backups, then reconcile with the chain: arriving
    *  funds the indexer has placed become ready, undelivered payments retry. */
   async function syncPending() {
+    setError("");
     setBusy("Checking");
     try {
       if (keys) await importDelivered(keys, address);
       await reconcilePool(address, realReconcileDeps(address));
-      refresh(address);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      refresh(address);
       setBusy("");
     }
   }
 
   async function doWithdraw(s: StoredNote) {
     setError("");
-    setBusy("Withdrawing");
+    setWithdrawingSecret(s.note.secret);
+    setBusy("Preparing");
     try {
       const txHash = await withdrawNote(address, s.note, address, signTx, setBusy);
       updateNote(address, s.note.secret, { status: "spent", spentTx: txHash });
-      refresh(address);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(await settleWithdrawError(address, s.note, e, realReconcileDeps(address).isSpent));
     } finally {
+      refresh(address);
+      setWithdrawingSecret("");
       setBusy("");
     }
   }
@@ -262,7 +270,7 @@ export default function PoolWallet() {
             disabled={!!busy}
             className="w-full rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
           >
-            {busy || "Add funds"}
+            {(funding && busy) || "Add funds"}
           </button>
         </section>
       )}
@@ -286,23 +294,28 @@ export default function PoolWallet() {
               {live.map((s) => (
                 <li
                   key={s.note.secret}
-                  className="flex items-center justify-between rounded-xl border border-fog px-3 py-2"
+                  className="space-y-2 rounded-xl border border-fog px-3 py-2"
                 >
-                  <div>
-                    <p className="text-sm font-bold tracking-tight">
-                      {fmt(s.note.value)} {labelFor(s.note.tokenId)}
-                    </p>
-                    <p className="text-xs text-graphite">
-                      {s.status === "pending" ? "Arriving" : s.status === "sending" ? "Sending" : "Ready"}
-                    </p>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold tracking-tight">
+                        {fmt(s.note.value)} {labelFor(s.note.tokenId)}
+                      </p>
+                      <p className="text-xs text-graphite">
+                        {s.status === "pending" ? "Arriving" : s.status === "sending" ? "Sending" : "Ready"}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => doWithdraw(s)}
+                      disabled={!!busy || s.status !== "ready"}
+                      className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
+                    >
+                      Withdraw
+                    </button>
                   </div>
-                  <button
-                    onClick={() => doWithdraw(s)}
-                    disabled={!!busy || s.status !== "ready"}
-                    className="rounded-full bg-ink px-3 py-1.5 text-sm font-semibold text-paper hover:bg-ink/85 disabled:opacity-50"
-                  >
-                    {busy === "Withdrawing" ? "Withdrawing" : "Withdraw"}
-                  </button>
+                  {withdrawingSecret === s.note.secret && busy && (
+                    <p role="status" className="font-mono text-xs text-graphite">{busy}&hellip;</p>
+                  )}
                 </li>
               ))}
             </ul>
@@ -311,6 +324,19 @@ export default function PoolWallet() {
             <p className="text-xs text-graphite">Arriving funds can be withdrawn once ready.</p>
           )}
         </section>
+      )}
+
+      {error && (
+        <p
+          role={error === WITHDRAW_LANDED ? "status" : "alert"}
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            error === WITHDRAW_LANDED
+              ? "border-fog bg-white text-ink"
+              : "border-red-300 bg-red-50 text-red-700"
+          }`}
+        >
+          {error}
+        </p>
       )}
 
       <section className="space-y-3 rounded-2xl border border-fog bg-white p-5">
@@ -331,12 +357,6 @@ export default function PoolWallet() {
           ))}
         </ol>
       </section>
-
-      {error && (
-        <p className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
     </div>
   );
 }

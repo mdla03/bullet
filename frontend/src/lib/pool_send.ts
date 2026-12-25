@@ -158,7 +158,9 @@ export async function poolSend(
 
   // The tx definitely did not and will not land: undo step 1.
   const rollBack = () => {
-    updateNote(address, source.secret, { status: "ready" });
+    // Another tab or a refresh may have found the source spent on-chain.
+    const current = listNotes(address).find((s) => s.note.secret === source.secret);
+    if (current?.status === "sending") updateNote(address, source.secret, { status: "ready" });
     if (change > 0n) updateNote(address, changeNote.secret, { status: "failed" });
     updateOutgoing(address, recipientNote.secret, { state: "dead" });
   };
