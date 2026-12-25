@@ -91,6 +91,19 @@ export function rateLimit(maxPerWindow: number, windowMs: number) {
   };
 }
 
+/** Answers 503 when `handler` throws, which is how store.ts reports a failed
+ *  query. The cause goes to the log only. */
+function or503(handler: (req: Request, res: Response) => Promise<void>) {
+  return async (req: Request, res: Response): Promise<void> => {
+    try {
+      await handler(req, res);
+    } catch (e) {
+      console.error(`[resolver] ${req.path} failed:`, e);
+      res.status(503).json({ error: "unavailable", detail: "Try again shortly." });
+    }
+  };
+}
+
 // ── health + resolve (public) ─────────────────────────────────────────────────
 
 app.get("/health", (_req: Request, res: Response) => {
@@ -186,7 +199,7 @@ async function unregisteredCandidatesFor(
 // Rate-limited per IP on the same terms as /auth/lookup: /resolve is public
 // and answers "does this handle exist", so it leaks account-existence in bulk
 // unless the window caps it.
-app.get("/resolve", rateLimit(20, 60 * 1000), async (req: Request, res: Response) => {
+app.get("/resolve", rateLimit(20, 60 * 1000), or503(async (req, res) => {
   const q = String(req.query.q ?? "").trim();
   if (!q || q.length > 256) {
     return void resolveNotFound(res);
@@ -268,7 +281,7 @@ app.get("/resolve", rateLimit(20, 60 * 1000), async (req: Request, res: Response
   }
 
   const user = await store.getUser(userId);
-  if (!user || !user.wallet) {
+  if (!user.wallet) {
     return void resolveNotFound(res, await unregisteredCandidatesFor(candidates));
   }
   const matchedType = handleTypeForCanonical(matchedRow.handle_normalized);
@@ -282,7 +295,7 @@ app.get("/resolve", rateLimit(20, 60 * 1000), async (req: Request, res: Response
     avatarUrl: matchedRow.avatar_url ?? null,
     profileUrl: matchedType?.profileUrl(matchedRow.handle_normalized) ?? null,
   } satisfies ResolveResult);
-});
+}));
 
 // ── /auth/lookup: which providers an email is registered with ────────────────
 // Used by the sign-in flow to catch OAuth-only accounts (Google/X with no
@@ -305,10 +318,9 @@ app.get("/auth/lookup", rateLimit(20, 60 * 1000), async (req: Request, res: Resp
 
 // ── /me: current session user + identities + wallet ───────────────────────────
 
-app.get("/me", requireAuth, async (req: Request, res: Response) => {
+app.get("/me", requireAuth, or503(async (req, res) => {
   const userId = (req as Request & { userId?: string }).userId!;
   const user = await store.getUser(userId);
-  if (!user) return void res.status(404).json({ error: "profile_not_found" });
   res.json({
     authenticated: true,
     userId: user.id,
@@ -316,7 +328,7 @@ app.get("/me", requireAuth, async (req: Request, res: Response) => {
     wallet: user.wallet,
     unreadCount: user.unreadCount,
   });
-});
+}));
 
 // ── /wallet/link: attach Stellar wallet to session user ───────────────────────
 

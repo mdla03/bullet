@@ -2,7 +2,7 @@
 // handle against the resolver, decide which lines may be paid and run them one
 // at a time. The payment itself is in round_payment.ts.
 
-import { getHandleType, type ResolveResult } from "@zeekpay/shared";
+import { enabledHandleTypes, getHandleType, type ResolveResult } from "@zeekpay/shared";
 import { parseAmountInput, type TokenConfig } from "./amount";
 import { amountLabel, shortAddress, type PaymentRecord, type PriorPayment, type PayResult, type RecordStatus } from "./round_payment";
 
@@ -56,24 +56,47 @@ export interface ResolverReply {
   body: Partial<ResolveResult>;
 }
 
+/** The one account the typed text names: the only reading any handle type gives
+ *  it, or else the text itself. A bare "alice" fits several platforms, so it
+ *  never equals a canonical handle. Google and email read an address the same. */
+function namedHandle(typed: string): string {
+  const readings = new Set(enabledHandleTypes().flatMap((t) => t.parse(typed) ?? []));
+  return readings.size === 1 ? [...readings][0] : handleKey(typed);
+}
+
+/** What to write in the list for a canonical handle. "@name" is also a reading
+ *  of names on other platforms, so X is spelled out. */
+const listForm = (handle: string) => handle.replace(/^@/, "x:");
+
 /** Only a 404 means "nobody owns this handle". Any other failure must not turn
  *  into an invite, which would send money to someone who may already be here. */
 export function classify(typed: string, { status, body }: ResolverReply): HandleCheck {
-  if (status === 200 && body.found && body.stellarAddress)
-    return {
-      status: "registered",
-      handle: (body.type && getHandleType(body.type)?.parse(typed)) || handleKey(typed),
-      address: body.stellarAddress,
-      pubKeyHex: body.zeekPayPubKey,
-    };
+  if (status === 200 && body.found && body.stellarAddress) {
+    const handle = body.type && getHandleType(body.type)?.parse(typed);
+    // Without the matched handle there is no telling who would be paid.
+    if (!handle) return { status: "unchecked", reason: "The resolver could not check this handle." };
+    // The resolver matches a bare name on any platform. A round cannot be
+    // refunded, so the list itself has to say which account it means.
+    if (handle !== namedHandle(typed))
+      return {
+        status: "invalid",
+        reason: `Could mean more than one account. Found ${listForm(handle)}. Write that if it is who you mean.`,
+      };
+    return { status: "registered", handle, address: body.stellarAddress, pubKeyHex: body.zeekPayPubKey };
+  }
   const candidates = body.candidates ?? [];
-  const names = candidates.map((c) => c.handle).join(" or ");
+  const names = candidates.map((c) => listForm(c.handle)).join(" or ");
   if (status === 300 || (status === 404 && candidates.length > 1))
     return { status: "invalid", reason: `Matches more than one account. Write ${names}.` };
-  if (status === 404)
-    return candidates.length === 1
-      ? { status: "invite", handle: candidates[0].handle }
-      : { status: "invalid", reason: "Not a handle Bullet can pay." };
+  if (status === 404) {
+    if (candidates.length === 0) return { status: "invalid", reason: "Not a handle Bullet can pay." };
+    // One candidate can still be a guess: the resolver drops a GitHub name it
+    // could not confirm.
+    const [{ handle }] = candidates;
+    if (handle !== namedHandle(typed))
+      return { status: "invalid", reason: `Could mean more than one account. Write ${listForm(handle)} if that is who you mean.` };
+    return { status: "invite", handle };
+  }
   return { status: "unchecked", reason: "The resolver could not check this handle." };
 }
 

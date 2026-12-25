@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { HandleTypeId } from "@zeekpay/shared";
 import { TOKENS } from "./amount";
 import {
   checkHandles,
   classify,
+  handleKey,
   parseRound,
   planRound,
   remainingConsent,
@@ -17,7 +19,7 @@ import {
 import type { PayResult, PriorPayment } from "./round_payment";
 
 const XLM = TOKENS[1];
-const registered: ResolverReply = { status: 200, body: { found: true, stellarAddress: "G" } };
+const registered: ResolverReply = { status: 200, body: { found: true, stellarAddress: "G", type: "github" } };
 const candidate = (handle: string) => ({ type: "github", label: "GitHub", handle });
 const noSleep = async () => {};
 
@@ -48,13 +50,14 @@ test("parseRound says when a comma inside the amount is the problem", () => {
 test("classify offers an invite only for a 404 with one candidate", () => {
   const one = { found: false, candidates: [candidate("github:a")] };
   const two = { found: false, candidates: [candidate("github:a"), candidate("x:a")] };
-  assert.equal(classify("a", registered).status, "registered");
-  assert.equal(classify("a", { status: 404, body: one }).status, "invite");
+  assert.equal(classify("github:a", registered).status, "registered");
+  assert.equal(classify("github:a", { status: 404, body: one }).status, "invite");
   assert.equal(classify("a", { status: 404, body: two }).status, "invalid");
   assert.match((classify("a", { status: 404, body: two }) as { reason: string }).reason, /github:a or x:a/);
   assert.equal(classify("a", { status: 404, body: { found: false, candidates: [] } }).status, "invalid");
   assert.equal(classify("a", { status: 300, body: two }).status, "invalid");
   assert.equal(classify("a", { status: 500, body: one }).status, "unchecked");
+  assert.equal(classify("github:a", { status: 503, body: one }).status, "unchecked");
   assert.equal(classify("a", { status: 429, body: {} }).status, "unchecked");
 });
 
@@ -74,7 +77,7 @@ test("checkHandles looks up each handle once and waits out the rate limit", asyn
 });
 
 test("checkHandles caches answers but retries a handle it could not check", async () => {
-  const rows = parseRound("ok,1\ndown,1", XLM);
+  const rows = parseRound("github:ok,1\ndown,1", XLM);
   const cache = new Map<string, HandleCheck>();
   const calls: string[] = [];
   const resolve = async (h: string) => {
@@ -85,7 +88,7 @@ test("checkHandles caches answers but retries a handle it could not check", asyn
   const first = await checkHandles(rows, cache, { resolve, sleep: noSleep });
   assert.equal(first.get("down")?.status, "unchecked");
   await checkHandles(rows, cache, { resolve, sleep: noSleep });
-  assert.deepEqual(calls, ["ok", "down", "down"]);
+  assert.deepEqual(calls, ["github:ok", "down", "down"]);
 });
 
 const reg = (handle: string, address = `G-${handle}`): HandleCheck => ({ status: "registered", handle, address });
@@ -94,11 +97,87 @@ const inv = (handle: string): HandleCheck => ({ status: "invite", handle });
 test("classify returns the canonical handle, not the typed text", () => {
   const typed = classify(" @Some-Dev", { status: 404, body: { found: false, candidates: [candidate("github:some-dev")] } });
   assert.deepEqual(typed, { status: "invite", handle: "github:some-dev" });
-  const found = classify("Alice", {
+  const found = classify("X:Alice", {
     status: 200,
     body: { found: true, stellarAddress: "GA", zeekPayPubKey: "k", type: "x" },
   });
   assert.deepEqual(found, { status: "registered", handle: "@alice", address: "GA", pubKeyHex: "k" });
+});
+
+const foundOn = (type: HandleTypeId): ResolverReply => ({
+  status: 200,
+  body: { found: true, stellarAddress: "G", type },
+});
+const isPayable = (typed: string, reply: ResolverReply) =>
+  planRound([{ line: 1, handle: typed, amountText: "1", stroops: 1n }], new Map([[handleKey(typed), classify(typed, reply)]]), [], new Set())[0].payable;
+
+test("a name that fits several platforms is not paid to whoever has it on one", () => {
+  for (const typed of ["alice", "@alice", "Alice"]) {
+    const check = classify(typed, foundOn("telegram"));
+    assert.deepEqual(check, {
+      status: "invalid",
+      reason: "Could mean more than one account. Found telegram:alice. Write that if it is who you mean.",
+    });
+    assert.equal(isPayable(typed, foundOn("telegram")), false);
+  }
+  assert.equal(isPayable("alice", foundOn("x")), false);
+});
+
+test("text that names one account is accepted", () => {
+  const cases: [string, HandleTypeId, string][] = [
+    ["telegram:alice", "telegram", "telegram:alice"],
+    ["Telegram:Alice", "telegram", "telegram:alice"],
+    ["@alice", "x", "@alice"],
+    [" @Alice", "x", "@alice"],
+    ["x:alice", "x", "@alice"],
+    ["github:@alice", "github", "github:alice"],
+    // Only GitHub allows a hyphen, only Discord a period.
+    ["some-dev", "github", "github:some-dev"],
+    ["a.b", "discord", "discord:a.b"],
+    // Google and email both read an address, as the same account.
+    ["Bob@Example.com", "google", "bob@example.com"],
+    ["bob@example.com", "email", "bob@example.com"],
+  ];
+  for (const [typed, type, handle] of cases) {
+    const check = classify(typed, foundOn(type));
+    assert.equal(check.status, "registered", typed);
+    assert.equal((check as { handle: string }).handle, handle);
+    assert.equal(isPayable(typed, foundOn(type)), true, typed);
+  }
+});
+
+test("a match on a handle type this app does not know is not paid", () => {
+  const reply = { status: 200, body: { found: true, stellarAddress: "G" } };
+  assert.equal(classify("github:a", reply).status, "unchecked");
+  assert.equal(isPayable("github:a", reply), false);
+});
+
+test("one leftover candidate does not turn a bare name into an invite", () => {
+  // "a" fits X and GitHub. GitHub could not confirm it, so only X came back.
+  const reply = { status: 404, body: { found: false, candidates: [candidate("@a")] } };
+  assert.match((classify("a", reply) as { reason: string }).reason, /Write x:a if that is who you mean/);
+  assert.equal(isPayable("a", reply), false);
+  assert.deepEqual(classify("@a", reply), { status: "invite", handle: "@a" });
+});
+
+test("a failed lookup is not paid", () => {
+  const candidates = [candidate("github:a")];
+  assert.equal(isPayable("github:a", { status: 404, body: { found: false, candidates } }), true);
+  assert.equal(isPayable("github:a", { status: 503, body: { found: false, candidates } }), false);
+});
+
+test("messages suggest text that is then accepted", () => {
+  const reason = (typed: string, reply: ResolverReply) => (classify(typed, reply) as { reason: string }).reason;
+  const invite = (handle: string): ResolverReply => ({ status: 404, body: { found: false, candidates: [candidate(handle)] } });
+  const several = { found: false, candidates: [candidate("@alice"), candidate("telegram:alice")] };
+  // "@alice" is what was typed, so suggesting it would go round in circles.
+  for (const status of [300, 404])
+    assert.match(reason("@alice", { status, body: several }), /Write x:alice or telegram:alice\./);
+  assert.match(reason("alice", foundOn("x")), /Found x:alice\. Write that/);
+  assert.deepEqual(classify("x:alice", invite("@alice")), { status: "invite", handle: "@alice" });
+  assert.equal(isPayable("x:alice", invite("@alice")), true);
+  assert.equal(isPayable("x:alice", foundOn("x")), true);
+  assert.equal(isPayable("telegram:alice", invite("telegram:alice")), true);
 });
 
 const saved = (over: Partial<PriorPayment>): PriorPayment => ({

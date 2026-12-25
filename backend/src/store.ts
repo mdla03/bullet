@@ -92,22 +92,21 @@ export interface LookupRow {
 }
 
 /** Multi-candidate lookup used by /resolve to try every enabled handle
- *  type's parse() of the raw query in one query. */
+ *  type's parse() of the raw query in one query. Throws when the query fails:
+ *  an empty list means nobody owns these handles, and senders act on that. */
 export async function findManyByLookup(candidates: string[]): Promise<LookupRow[]> {
   if (candidates.length === 0) return [];
   const { data, error } = await serviceClient
     .from("handles")
     .select("handle_normalized, user_id, avatar_url")
     .in("handle_normalized", candidates);
-  if (error || !data) {
-    if (error) console.error("[store] findManyByLookup failed:", error.message);
-    return [];
-  }
+  if (error) throw new Error(`findManyByLookup failed: ${error.message}`);
   return data as LookupRow[];
 }
 
-/** Full user aggregate: profile + all handles + wallet (if any). */
-export async function getUser(userId: string): Promise<UserProfile | null> {
+/** Full user aggregate: profile + all handles + wallet (if any). Throws when a
+ *  query fails, so a missing wallet always means there is none. */
+export async function getUser(userId: string): Promise<UserProfile> {
   const [profileRes, handlesRes, walletRes] = await Promise.all([
     serviceClient.from("profiles").select("id, created_at").eq("id", userId).maybeSingle(),
     serviceClient
@@ -118,7 +117,8 @@ export async function getUser(userId: string): Promise<UserProfile | null> {
     serviceClient.from("wallets").select("*").eq("user_id", userId).maybeSingle(),
   ]);
 
-  if (profileRes.error) return null;
+  const failed = profileRes.error ?? handlesRes.error ?? walletRes.error;
+  if (failed) throw new Error(`getUser failed: ${failed.message}`);
 
   // Heal a missing profile row lazily. The trigger normally auto-creates one
   // on auth.users insert, but OTP/magic-link signups occasionally race the
@@ -131,7 +131,7 @@ export async function getUser(userId: string): Promise<UserProfile | null> {
       .upsert({ id: userId }, { onConflict: "id" })
       .select("id, created_at")
       .single();
-    if (error || !created) return null;
+    if (error) throw new Error(`getUser failed: ${error.message}`);
     profile = created;
   }
 
