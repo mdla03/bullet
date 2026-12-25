@@ -1,6 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { Keypair } from "@stellar/stellar-base";
+import { Keypair, StrKey } from "@stellar/stellar-base";
+import { Account, rpc } from "@stellar/stellar-sdk";
 import nacl from "tweetnacl";
 import { computeCommitment } from "./commitment";
 import type { SubmittedTx } from "./deposit";
@@ -18,8 +19,10 @@ import {
   type CheckDeps,
   type PayDeps,
   type Payee,
+  type PaymentRecord,
   type TxReply,
 } from "./round_payment";
+import type { SavedRecord } from "./round_store";
 import { TxOutcomeUnknown } from "./tx_submit";
 
 const mem = new Map<string, string>();
@@ -37,8 +40,24 @@ let writes = 0;
     mem.set(k, v);
   },
 } as Storage;
+/** The on-disk copy. It keeps what localStorage loses in a crash. */
+const disk = new Map<string, SavedRecord>();
+let failSavesFrom = Infinity;
+let saves = 0;
+const store = {
+  load: async () => structuredClone([...disk.values()]),
+  save: async (sender: string, records: PaymentRecord[]) => {
+    const copy = structuredClone(records);
+    await new Promise((r) => setImmediate(r));
+    if (++saves >= failSavesFrom) throw new Error("not on disk");
+    for (const record of copy) disk.set(record.payload.secret, { sender, record });
+  },
+};
 beforeEach(() => {
   mem.clear();
+  disk.clear();
+  saves = 0;
+  failSavesFrom = Infinity;
   writes = 0;
   failWritesFrom = Infinity;
 });
@@ -53,13 +72,14 @@ const dev: Payee = { line: 4, stroops: 70n, tokenId: 1, handle: "github:some-dev
 function setup(over: Partial<PayDeps & CheckDeps> = {}) {
   const log = { deposits: [] as unknown[][], notes: [] as string[], commits: [] as string[], prepares: 0, paid: 0, signed: 0, submitted: 0 };
   const deps: PayDeps & CheckDeps = {
+    store,
     contractId: "C1",
     prepareInvite: async () => (log.prepares++, CUSTODY),
     signTx: async (x) => (log.signed++, x),
     // Same order as depositNote: onSubmitting, sign, submit.
     deposit: async (commitment, amount, signTx, tokenId, onSubmitting) => {
       log.deposits.push([commitment, amount, tokenId]);
-      onSubmitting(TX);
+      await onSubmitting(TX);
       await signTx("xdr");
       log.submitted++;
       return TX.hash;
@@ -107,7 +127,7 @@ test("everything needed to claim is saved before the deposit, and the hash befor
       assert.equal(r.payload.tokenId, 1);
       assert.deepEqual(r.delivery, { kind: "invite", ...CUSTODY });
       at.push("deposit");
-      onSubmitting(TX);
+      await onSubmitting(TX);
       await signTx("x");
       return TX.hash;
     },
@@ -215,7 +235,7 @@ test("a sent invite still needs its link shared", async () => {
 });
 
 const unknown: PayDeps["deposit"] = async (_c, _a, signTx, _t, onSubmitting) => {
-  onSubmitting(TX);
+  await onSubmitting(TX);
   await signTx("x");
   throw new TxOutcomeUnknown("lost");
 };
@@ -322,7 +342,7 @@ test("nothing is signed when the saved payment vanished before the prompt", asyn
   const { deps, log } = setup({
     deposit: async (_c, _a, signTx, _t, onSubmitting) => {
       mem.clear();
-      onSubmitting(TX);
+      await onSubmitting(TX);
       await signTx("x");
       log.submitted++;
       return TX.hash;
@@ -335,7 +355,7 @@ test("nothing is signed when the saved payment vanished before the prompt", asyn
 
 test("a refusal after signing is settled by the chain, not by the error", async () => {
   const refused: PayDeps["deposit"] = async (c, a, signTx, t, onSubmitting) => {
-    onSubmitting(TX);
+    await onSubmitting(TX);
     await signTx("x");
     throw new Error("deposit failed: txBadSeq");
   };
@@ -434,17 +454,157 @@ test("a second start is ignored in the same tab and refused in another", async (
     await new Promise<void>((r) => (finish = r));
   };
   const getAddress = async () => ADDR;
-  const first = runExclusive(busy, locks, getAddress, work);
+  const first = runExclusive(busy, locks, store, getAddress, work);
   // Same tick as the first click, before the wallet has answered.
-  await runExclusive(busy, fakeLocks(), getAddress, async () => void runs++);
+  await runExclusive(busy, fakeLocks(), store, getAddress, async () => void runs++);
   await new Promise((r) => setTimeout(r, 5));
   // Another wallet must wait too: it may be paying the same people.
-  await assert.rejects(runExclusive({ current: false }, locks, async () => "GOTHER", async () => void runs++), /another tab/);
+  await assert.rejects(runExclusive({ current: false }, locks, store, async () => "GOTHER", async () => void runs++), /another tab/);
   assert.equal(runs, 1);
   finish();
   await first;
   assert.equal(busy.current, false);
-  await runExclusive(busy, locks, getAddress, async () => void runs++);
+  await runExclusive(busy, locks, store, getAddress, async () => void runs++);
   assert.equal(runs, 2);
-  await assert.rejects(runExclusive(busy, undefined, getAddress, work), /cannot guard/);
+  await assert.rejects(runExclusive(busy, undefined, store, getAddress, work), /cannot guard/);
+});
+
+// ---- Surviving a killed browser ----
+
+/** The browser is killed: localStorage goes back to what it had flushed. */
+const crash = (flushed?: string) => {
+  mem.clear();
+  if (flushed) mem.set(`bullet.round.${ADDR}`, flushed);
+};
+const local = () => mem.get(`bullet.round.${ADDR}`);
+const locked = (fn: (address: string, saved: SavedRecord[]) => Promise<void> = async () => {}, from: Pick<typeof store, "load"> = store) =>
+  runExclusive({ current: false }, fakeLocks(), from, async () => ADDR, fn);
+
+test("the secret is on disk before the deposit, and the hash before the signature", async () => {
+  const at: unknown[] = [];
+  const see = (step: string) => {
+    const [r] = [...disk.values()].map((s) => s.record);
+    at.push([step, r?.payload.secret === only().payload.secret, r?.tx]);
+  };
+  const { deps } = setup({
+    deposit: async (_c, _a, signTx, _t, onSubmitting) => {
+      see("deposit");
+      await onSubmitting(TX);
+      await signTx("x");
+      see("submit");
+      return TX.hash;
+    },
+    signTx: async (x) => (see("sign"), x),
+  });
+  await payOne(ADDR, alice, deps);
+  assert.deepEqual(at, [["deposit", true, undefined], ["sign", true, TX], ["submit", true, TX]]);
+  assert.deepEqual([...disk.values()], [{ sender: ADDR, record: only() }], "the outcome is on disk too");
+});
+
+test("depositNote waits for the hash to be saved before the wallet prompt", async (t) => {
+  process.env.NEXT_PUBLIC_CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 1));
+  const { depositNote } = await import("./deposit");
+  const sender = Keypair.random().publicKey();
+  t.mock.method(rpc.Server.prototype, "getAccount", async () => new Account(sender, "1"));
+  t.mock.method(rpc.Server.prototype, "prepareTransaction", async (tx: unknown) => tx);
+  t.mock.method(rpc.Server.prototype, "getTransaction", async () => ({ latestLedger: 500 }));
+  const send = t.mock.method(rpc.Server.prototype, "sendTransaction", async () => ({ status: "ERROR" }));
+  const at: string[] = [];
+  const pay = (save: () => Promise<void>) =>
+    depositNote(sender, 1n, 1n, async (xdr) => (at.push("sign"), xdr), 1, save);
+  const slow = () => new Promise<void>((r) => setTimeout(() => (at.push("saved"), r()), 5));
+  await assert.rejects(pay(slow), /deposit failed/);
+  assert.deepEqual([at, send.mock.callCount()], [["saved", "sign"], 1]);
+  await assert.rejects(pay(async () => Promise.reject(new Error("not on disk"))), /not on disk/);
+  assert.deepEqual([at.length, send.mock.callCount()], [2, 1]);
+});
+
+test("nothing is signed or submitted when either save to disk fails", async () => {
+  for (const [from, deposits] of [[1, 0], [2, 1]]) {
+    crash();
+    [saves, failSavesFrom] = [0, from];
+    const { deps, log } = setup();
+    const res = await payOne(ADDR, alice, deps);
+    assert.deepEqual([res.status, res.stop, res.error], ["failed", true, "not on disk"]);
+    assert.deepEqual([log.deposits.length, log.signed, log.submitted], [deposits, 0, 0]);
+    assert.equal(only().status, "failed");
+  }
+});
+
+test("a payment stays paid when its outcome cannot be saved to disk", async () => {
+  failSavesFrom = 3;
+  const { deps, log } = setup();
+  assert.equal((await payOne(ADDR, alice, deps)).status, "sent");
+  assert.deepEqual([only().status, [...disk.values()][0].record.tx, log.submitted], ["sent", TX, 1]);
+});
+
+test("a payment lost from localStorage is restored before it can be paid or checked", async () => {
+  void payOne(ADDR, alice, setup({ deposit: async (_c, _a, _s, _t, on) => (await on(TX), new Promise(() => {})) }).deps);
+  await new Promise((r) => setTimeout(r, 20));
+  const before = local();
+  crash();
+  assert.deepEqual(listRecords(ADDR, await store.load()), JSON.parse(before!), "listed without the lock");
+  assert.equal(mem.size, 0);
+  const { deps, log } = setup({ getTx: async () => ({ ...expired, status: "SUCCESS" }) });
+  await locked(async (address) => {
+    assert.equal(local(), before);
+    assert.equal((await checkPayment(address, only().payload.secret, deps)).status, "sent");
+  });
+  assert.equal(log.deposits.length, 0);
+});
+
+test("a hash lost from localStorage is restored, so the payment is not taken for unsent", async () => {
+  let flushed: string | undefined;
+  await payOne(ADDR, alice, setup({
+    deposit: async (c, a, signTx, t, on) => ((flushed = local()), unknown(c, a, signTx, t, on)),
+  }).deps);
+  crash(flushed);
+  assert.equal(only().tx, undefined);
+  await locked(async (address) => {
+    assert.equal((await checkPayment(address, only().payload.secret, setup().deps)).status, "unconfirmed");
+  });
+  assert.deepEqual(only().tx, TX);
+});
+
+test("an older copy on disk does not undo a later change", async () => {
+  await payOne(ADDR, alice, setup().deps);
+  archiveSettled(ADDR); // Not written to disk.
+  assert.equal(only().rev, [...disk.values()][0].record.rev! + 1);
+  const before = local();
+  await locked(async (_a, saved) => assert.equal(listRecords(ADDR, saved)[0].archived, true));
+  assert.equal(local(), before);
+  // Lost in a crash, the payment is listed as sent again, never as payable.
+  crash();
+  await locked();
+  assert.deepEqual([only().status, !!only().archived], ["sent", false]);
+});
+
+test("a restored retry does not bring back the failed attempt it replaced", async () => {
+  await payOne(ADDR, alice, setup({ signTx: async () => Promise.reject(new Error("declined")) }).deps);
+  const flushed = local();
+  await payOne(ADDR, alice, setup().deps);
+  crash(flushed);
+  await locked();
+  assert.deepEqual(listRecords(ADDR).map((r) => [r.status, !!r.archived]), [["failed", true], ["sent", false]]);
+});
+
+test("payments of other wallets are found on disk, with their sender only there", async () => {
+  await payOne("GOTHER", alice, setup().deps);
+  crash();
+  await locked(async (_a, saved) => {
+    assert.deepEqual(listRecords(ADDR, saved), []);
+    assert.deepEqual(listOtherRecords(ADDR, saved).map((r) => [r.sender, r.handle]), [["GOTHER", "github:alice"]]);
+  });
+  await runExclusive({ current: false }, fakeLocks(), store, async () => "GOTHER", async () => {});
+  assert.equal("sender" in listRecords("GOTHER")[0], false);
+});
+
+test("nothing runs when either copy is unreadable, and neither is overwritten", async () => {
+  await payOne(ADDR, alice, setup().deps);
+  let ran = false;
+  const run = async () => void (ran = true);
+  await assert.rejects(locked(run, { load: async () => Promise.reject(new Error("blocked")) }), /blocked/);
+  crash("{broken");
+  await assert.rejects(locked(run), /could not be read/);
+  assert.deepEqual([ran, local(), disk.size], [false, "{broken", 1]);
 });

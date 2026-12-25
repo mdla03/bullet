@@ -8,6 +8,7 @@ import {
   MAX_INVITES,
   MAX_ROWS,
   checkHandles,
+  handleKey,
   parseRound,
   planRound,
   remainingConsent,
@@ -34,6 +35,7 @@ import {
   type PaymentRecord,
   type PriorPayment,
 } from "@/lib/round_payment";
+import { roundStore, type SavedRecord } from "@/lib/round_store";
 import {
   AlertCircleIcon,
   CheckIcon,
@@ -249,6 +251,8 @@ export default function PayoutRound() {
   /** Payments by other wallets in this browser. Only matched, never shown. */
   const [others, setOthers] = useState<PriorPayment[]>([]);
   const [balance, setBalance] = useState<bigint | null>(null);
+  /** Saved payments were looked up, so the plan accounts for them. */
+  const [loaded, setLoaded] = useState(false);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const cache = useRef(new Map<string, HandleCheck>());
@@ -258,14 +262,25 @@ export default function PayoutRound() {
   const token = TOKENS.find((t) => t.id === tokenId) ?? TOKENS[0];
   const gate = useFreighterGate();
 
-  const load = useCallback((addr: string) => {
-    const own = listRecords(addr);
+  const load = useCallback((addr: string, saved: SavedRecord[]) => {
+    const own = listRecords(addr, saved);
     setAddress(addr);
     setRecords(own);
-    const rest = listOtherRecords(addr);
+    const rest = listOtherRecords(addr, saved);
     setOthers(rest);
     return [...own, ...rest];
   }, []);
+
+  /** For display. When the disk copy cannot be read, what localStorage has is
+   *  still shown, and paying is refused by runExclusive. */
+  const readSaved = useCallback(
+    () =>
+      roundStore.load().catch((e: Error): SavedRecord[] => {
+        setError(e.message);
+        return [];
+      }),
+    []
+  );
 
   // Show saved payments for the connected address. Other tabs and wallet
   // switches change them, so reload on those too.
@@ -274,12 +289,14 @@ export default function PayoutRound() {
     let cancelled = false;
     const refresh = async () => {
       if (busy.current) return;
+      const saved = await readSaved();
       const { freighterGetAddressIfAllowed } = await import("@/lib/freighter");
       const addr = await freighterGetAddressIfAllowed();
       if (cancelled || busy.current) return;
+      setLoaded(true);
       if (!addr) return setAddress((a) => a ?? null);
       try {
-        load(addr);
+        load(addr, saved);
       } catch (e) {
         setError((e as Error).message);
       }
@@ -291,7 +308,7 @@ export default function PayoutRound() {
       cancelled = true;
       events.forEach((e) => window.removeEventListener(e, refresh));
     };
-  }, [gate.state, load]);
+  }, [gate.state, load, readSaved]);
 
   // Leaving the page lets the current payment settle and starts no other.
   useEffect(() => {
@@ -372,12 +389,12 @@ export default function PayoutRound() {
   }
 
   /** Everything that touches a payment goes through here, one at a time. */
-  async function guarded(getAddress: () => Promise<string>, fn: (addr: string) => Promise<void>) {
+  async function guarded(getAddress: () => Promise<string>, fn: (addr: string, saved: SavedRecord[]) => Promise<void>) {
     if (busy.current) return;
     setError("");
     setRunning(true);
     try {
-      await runExclusive(busy, navigator.locks, getAddress, fn);
+      await runExclusive(busy, navigator.locks, roundStore, getAddress, fn);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -392,10 +409,10 @@ export default function PayoutRound() {
   function pay(list: RoundPayment[], positions: number[]) {
     if (!result || busy.current) return;
     stop.current = false;
-    return guarded(connect, async (addr) => {
+    return guarded(connect, async (addr, saved) => {
       if (started) requireSender(sender, addr);
       // Another tab or another wallet may have saved payments since the check.
-      const fresh = planRound(result.rows, result.checks, load(addr), included);
+      const fresh = planRound(result.rows, result.checks, load(addr, saved), included);
       const lines = new Set(positions.map((i) => list[i].row.line));
       if (fresh.some((p) => lines.has(p.row.line) && !p.payable)) {
         setPayments([]);
@@ -439,7 +456,7 @@ export default function PayoutRound() {
   async function showSaved() {
     setError("");
     try {
-      load(await connect());
+      load(await connect(), await readSaved());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -549,9 +566,9 @@ export default function PayoutRound() {
                   address &&
                   guarded(
                     async () => address,
-                    async (addr) => {
+                    async (addr, saved) => {
                       archiveSettled(addr);
-                      load(addr);
+                      load(addr, saved);
                     }
                   )
                 }
@@ -651,7 +668,12 @@ export default function PayoutRound() {
               return (
                 <li key={row.line} className="py-2">
                   <div className="flex items-baseline justify-between gap-3">
-                    <p className="min-w-0 truncate font-mono text-sm">{row.handle || `Line ${row.line}`}</p>
+                    <p className="min-w-0 truncate font-mono text-sm">
+                      {row.handle || `Line ${row.line}`}
+                      {p.check && p.check.handle !== handleKey(row.handle) && (
+                        <span className="text-graphite"> {p.check.handle}</span>
+                      )}
+                    </p>
                     <p className="shrink-0 text-sm font-bold tracking-tight">
                       {row.stroops === undefined ? "" : row.amountText}
                     </p>
@@ -736,7 +758,7 @@ export default function PayoutRound() {
                   );
                   pay(list, list.map((_, i) => i));
                 }}
-                disabled={running || summary.payable === 0 || short}
+                disabled={running || !loaded || summary.payable === 0 || short}
                 className={PRIMARY}
               >
                 {summary.payable === 0

@@ -38,7 +38,7 @@ export function getDepositTx(hash: string) {
  * Returns the transaction hash on success.
  * `amount` is the raw stroop value (e.g. 100_000_000n for 10 USDC).
  * `tokenId` identifies the token (0 = USDC, 1 = XLM).
- * `onSubmitting` runs before the wallet prompt. If it throws, nothing is
+ * `onSubmitting` finishes before the wallet prompt. If it throws, nothing is
  * signed or submitted.
  */
 export async function depositNote(
@@ -47,7 +47,7 @@ export async function depositNote(
   amount: bigint,
   signTx: (xdr: string) => Promise<string>,
   tokenId: number = 0,
-  onSubmitting?: (tx: SubmittedTx) => void
+  onSubmitting?: (tx: SubmittedTx) => Promise<void>
 ): Promise<string> {
   const rpc = new StellarSdk.rpc.Server(RPC_URL);
   const contract = new StellarSdk.Contract(CONTRACT_ID);
@@ -76,7 +76,7 @@ export async function depositNote(
   if (onSubmitting) {
     // Asked for its ledger only. getLatestLedger would download that ledger.
     const { latestLedger } = await rpc.getTransaction(hash);
-    onSubmitting({ hash, expiresAt: Number(prepared.timeBounds?.maxTime ?? 0), afterLedger: latestLedger });
+    await onSubmitting({ hash, expiresAt: Number(prepared.timeBounds?.maxTime ?? 0), afterLedger: latestLedger });
   }
   const signedXdr = await signTx(prepared.toXDR());
   const signedTx = StellarSdk.TransactionBuilder.fromXDR(

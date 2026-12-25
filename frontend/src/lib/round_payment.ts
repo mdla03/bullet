@@ -3,7 +3,9 @@
 // The contract has no refund, so a deposit whose secret is lost is stuck. The
 // full claim payload is therefore written to localStorage BEFORE the deposit,
 // keyed by sender address like the pool notes in pool_wallet.ts, and a record
-// is never deleted. States:
+// is never deleted. The browser may lose the last seconds of localStorage when
+// it is killed, so before the wallet prompt the records are also written to disk
+// through a DurableStore, and runExclusive restores from it. States:
 //
 //   sending:     saved. The deposit is being signed or submitted. Found on a
 //                later visit, it is treated like unconfirmed.
@@ -19,6 +21,7 @@ import { formatUnits, TOKENS } from "./amount";
 import { humanizeChainError, isInsufficientBalance } from "./chain_errors";
 import type { ClaimPayload } from "./claim_link";
 import type { SubmittedTx } from "./deposit";
+import type { DurableStore, SavedRecord } from "./round_store";
 import { TxOutcomeUnknown } from "./tx_submit";
 
 type ComputeCommitment = typeof import("./commitment").computeCommitment;
@@ -59,6 +62,8 @@ export interface PaymentRecord {
   createdAt: string;
   /** From an earlier round: no longer listed or matched against a new list. */
   archived?: boolean;
+  /** Goes up with every change. Of two copies, the higher one is the later. */
+  rev?: number;
 }
 
 // ---- Storage ----
@@ -66,16 +71,25 @@ export interface PaymentRecord {
 const PREFIX = "bullet.round.";
 const keyFor = (address: string) => PREFIX + address;
 
-/** Throws when the saved data is unreadable. Treating it as empty would let the
- *  next save overwrite the only copy of those secrets. */
-export function listRecords(address: string): PaymentRecord[] {
+/** The payments of one wallet, completed with the on-disk copies in `saved`:
+ *  either side may have missed the last changes before a crash. Throws when the
+ *  localStorage data is unreadable. Treating it as empty would let the next save
+ *  overwrite the only copy of those secrets. */
+export function listRecords(address: string, saved: SavedRecord[] = []): PaymentRecord[] {
   const raw = localStorage.getItem(keyFor(address));
-  if (!raw) return [];
+  let local: PaymentRecord[];
   try {
-    return JSON.parse(raw) as PaymentRecord[];
+    local = raw ? JSON.parse(raw) : [];
   } catch {
     throw new Error("Saved payments in this browser could not be read. Nothing was sent.");
   }
+  const onDisk = new Map(saved.flatMap((s) => (s.sender === address ? [[s.record.payload.secret, s.record]] : [])));
+  const merged = local.map((r) => {
+    const copy = onDisk.get(r.payload.secret);
+    onDisk.delete(r.payload.secret);
+    return copy && (copy.rev ?? 0) > (r.rev ?? 0) ? copy : r;
+  });
+  return [...merged, ...[...onDisk.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))];
 }
 
 /** A record as seen from the connected wallet. `sender` is set when another
@@ -84,15 +98,14 @@ export type PriorPayment = PaymentRecord & { sender?: string };
 
 /** Payments other wallets made from this browser, only to be matched against a
  *  list. Throws when a set is unreadable: it may name people already paid. */
-export function listOtherRecords(address: string): PriorPayment[] {
-  const out: PriorPayment[] = [];
+export function listOtherRecords(address: string, saved: SavedRecord[] = []): PriorPayment[] {
+  const senders = new Set(saved.map((s) => s.sender));
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)!;
-    if (!key.startsWith(PREFIX) || key === keyFor(address)) continue;
-    const sender = key.slice(PREFIX.length);
-    out.push(...listRecords(sender).map((r) => ({ ...r, sender })));
+    if (key.startsWith(PREFIX)) senders.add(key.slice(PREFIX.length));
   }
-  return out;
+  senders.delete(address);
+  return [...senders].flatMap((sender) => listRecords(sender, saved).map((r) => ({ ...r, sender })));
 }
 
 function write(address: string, records: PaymentRecord[]): void {
@@ -103,26 +116,34 @@ function write(address: string, records: PaymentRecord[]): void {
   }
 }
 
+const change = (r: PaymentRecord, patch: Partial<PaymentRecord>): PaymentRecord => ({
+  ...r,
+  ...patch,
+  rev: (r.rev ?? 0) + 1,
+});
+
 function patchRecord(address: string, id: string, patch: Partial<PaymentRecord>): void {
   const records = listRecords(address);
   if (!records.some((r) => r.payload.secret === id))
     throw new Error("The saved payment is gone from this browser, so it was not sent.");
   write(
     address,
-    records.map((r) => (r.payload.secret === id ? { ...r, ...patch } : r))
+    records.map((r) => (r.payload.secret === id ? change(r, patch) : r))
   );
 }
 
 /** Record what already happened on-chain. If saving fails, the stored record
  *  still says "sending" and keeps its secret and hash, so a later check
  *  settles it. The truth is returned either way. */
-function settle(
+async function settle(
   address: string,
   r: PaymentRecord,
-  patch: Pick<PaymentRecord, "status" | "error">
-): PaymentRecord {
+  patch: Pick<PaymentRecord, "status" | "error">,
+  { store }: DeliverDeps
+): Promise<PaymentRecord> {
   try {
     patchRecord(address, r.payload.secret, patch);
+    await store.save(address, listRecords(address));
   } catch {
     // See above.
   }
@@ -135,7 +156,7 @@ export function archiveSettled(address: string): void {
   write(
     address,
     listRecords(address).map((r) =>
-      r.status === "sent" || r.status === "failed" ? { ...r, archived: true } : r
+      !r.archived && (r.status === "sent" || r.status === "failed") ? change(r, { archived: true }) : r
     )
   );
 }
@@ -153,6 +174,7 @@ export interface Payee {
 }
 
 export interface DeliverDeps {
+  store: DurableStore;
   postNote: (payload: ClaimPayload, pubKeyHex: string) => Promise<void>;
   /** POST /invite/commit. Throws unless the server recorded the invite. */
   commitInvite: (record: PaymentRecord, custody: Custody) => Promise<void>;
@@ -164,14 +186,14 @@ export interface PayDeps extends CheckDeps {
   contractId: string;
   prepareInvite: () => Promise<Custody>;
   signTx: (xdr: string) => Promise<string>;
-  /** Must call `onSubmitting` before anything can reach the network, and throw
+  /** Must await `onSubmitting` before the wallet prompt, and throw
    *  TxOutcomeUnknown when the deposit may still land. */
   deposit: (
     commitment: bigint,
     amount: bigint,
     signTx: (xdr: string) => Promise<string>,
     tokenId: number,
-    onSubmitting: (tx: SubmittedTx) => void
+    onSubmitting: (tx: SubmittedTx) => Promise<void>
   ) => Promise<string>;
 }
 
@@ -240,12 +262,13 @@ export async function payOne(
       delivery,
       status: "sending",
       createdAt: new Date().toISOString(),
+      rev: 1,
     };
     stop = true;
     write(address, [
       // This attempt replaces earlier failed ones to the same person.
       ...listRecords(address).map((r) =>
-        r.status === "failed" && r.handle === payee.handle ? { ...r, archived: true } : r
+        !r.archived && r.status === "failed" && r.handle === payee.handle ? change(r, { archived: true }) : r
       ),
       record,
     ]);
@@ -254,9 +277,11 @@ export async function payOne(
   }
 
   const id = record.payload.secret;
-  let blocked = false;
+  let blocked = true;
   let signed = false;
   try {
+    await deps.store.save(address, listRecords(address));
+    blocked = false;
     await deps.deposit(
       commitmentOf(record, computeCommitment),
       payee.stroops,
@@ -271,9 +296,10 @@ export async function payOne(
         }
       },
       payee.tokenId,
-      (tx) => {
+      async (tx) => {
         try {
           patchRecord(address, id, { tx });
+          await deps.store.save(address, listRecords(address));
         } catch (e) {
           blocked = true;
           throw e;
@@ -284,7 +310,7 @@ export async function payOne(
   } catch (e) {
     if (e instanceof TxOutcomeUnknown) {
       const error = "The network did not confirm this payment. It may still go through.";
-      record = settle(address, record, { status: "unconfirmed", error });
+      record = await settle(address, record, { status: "unconfirmed", error }, deps);
       return { status: "unconfirmed", record, error, stop: true };
     }
     const raw = message(e);
@@ -294,18 +320,18 @@ export async function payOne(
     // that had already landed, and the second copy is what got refused.
     const outcome = signed ? await outcomeOf(record, deps, computeCommitment) : "rejected";
     if (outcome === "landed") {
-      record = await deliver(address, landed(address, record, deps), deps);
+      record = await deliver(address, await landed(address, record, deps), deps);
       return { status: record.status, record, error: record.error };
     }
     if (outcome !== "rejected" && outcome !== "absent") {
       error = `You signed this payment, but sending it reported an error, so Bullet cannot yet tell whether it was paid. Check it in about two minutes. Reason: ${error}`;
-      record = settle(address, record, { status: "unconfirmed", error });
+      record = await settle(address, record, { status: "unconfirmed", error }, deps);
       return { status: "unconfirmed", record, error, stop: true };
     }
-    record = settle(address, record, { status: "failed", error });
+    record = await settle(address, record, { status: "failed", error }, deps);
     return { status: "failed", record, error, stop: blocked || isInsufficientBalance(raw) };
   }
-  record = await deliver(address, landed(address, record, deps), deps);
+  record = await deliver(address, await landed(address, record, deps), deps);
   return { status: record.status, record, error: record.error };
 }
 
@@ -316,8 +342,8 @@ function commitmentOf({ payload: p }: PaymentRecord, computeCommitment: ComputeC
 }
 
 /** The deposit is on-chain. From here the record can only be undelivered or sent. */
-function landed(address: string, r: PaymentRecord, deps: DeliverDeps): PaymentRecord {
-  const next = settle(address, r, { status: "undelivered", error: "Delivery did not finish." });
+async function landed(address: string, r: PaymentRecord, deps: DeliverDeps): Promise<PaymentRecord> {
+  const next = await settle(address, r, { status: "undelivered", error: "Delivery did not finish." }, deps);
   try {
     deps.onPaid(next);
   } catch {
@@ -333,13 +359,13 @@ async function deliver(address: string, r: PaymentRecord, deps: DeliverDeps): Pr
     return settle(address, r, {
       status: "undelivered",
       error: "They have no Bullet inbox. Send them the claim link.",
-    });
+    }, deps);
   try {
     if (r.delivery.kind === "inbox") await deps.postNote(r.payload, r.delivery.pubKeyHex);
     else await deps.commitInvite(r, r.delivery);
-    return settle(address, r, { status: "sent", error: undefined });
+    return settle(address, r, { status: "sent", error: undefined }, deps);
   } catch (e) {
-    return settle(address, r, { status: "undelivered", error: `Not delivered. ${message(e)}` });
+    return settle(address, r, { status: "undelivered", error: `Not delivered. ${message(e)}` }, deps);
   }
 }
 
@@ -422,24 +448,24 @@ export async function checkPayment(address: string, id: string, deps: CheckDeps)
   const r = find(address, id);
   if (r.status !== "unconfirmed" && r.status !== "sending" && r.status !== "undetermined") return r;
   const outcome = await outcomeOf(r, deps, computeCommitment);
-  if (outcome === "landed") return deliver(address, landed(address, r, deps), deps);
+  if (outcome === "landed") return deliver(address, await landed(address, r, deps), deps);
   if (outcome === "undecidable")
     return settle(address, r, {
       status: "undetermined",
       error:
         "The network history no longer covers this payment, so Bullet cannot tell whether it went through. Open the transaction on stellar.expert to look. If it did, send them the claim link.",
-    });
+    }, deps);
   // An outage now does not bring back the history that is gone.
   if (outcome === "unknown" && r.status === "undetermined") return r;
   if (outcome === "unknown")
     return settle(address, r, {
       status: "unconfirmed",
       error: "Still not decided. It may go through, so do not pay again. Check again in a few minutes.",
-    });
+    }, deps);
   return settle(address, r, {
     status: "failed",
     error: outcome === "rejected" ? "The network rejected this payment. Nothing was paid." : "This payment expired. Nothing was paid.",
-  });
+  }, deps);
 }
 
 // ---- Locking ----
@@ -447,13 +473,15 @@ export async function checkPayment(address: string, id: string, deps: CheckDeps)
 /**
  * Run `fn` with the round lock. `busy` blocks a second click in this tab
  * synchronously, before any await. The Web Lock blocks other tabs, whichever wallet
- * they use, and is released by the browser if the tab dies.
+ * they use, and is released by the browser if the tab dies. Payments that only
+ * the disk still has are put back first: deciding without them could pay twice.
  */
 export async function runExclusive(
   busy: { current: boolean },
   locks: Pick<LockManager, "request"> | undefined,
+  store: Pick<DurableStore, "load">,
   getAddress: () => Promise<string>,
-  fn: (address: string) => Promise<void>
+  fn: (address: string, saved: SavedRecord[]) => Promise<void>
 ): Promise<void> {
   if (busy.current) return;
   busy.current = true;
@@ -462,7 +490,10 @@ export async function runExclusive(
     if (!locks) throw new Error("This browser cannot guard against paying twice from two tabs. Use a current browser.");
     await locks.request("bullet.round", { ifAvailable: true }, async (lock) => {
       if (!lock) throw new Error("Payments are being sent from another tab. Wait for it to finish.");
-      await fn(address);
+      const saved = await store.load();
+      const records = listRecords(address, saved);
+      if (JSON.stringify(records) !== JSON.stringify(listRecords(address))) write(address, records);
+      await fn(address, saved);
     });
   } finally {
     busy.current = false;

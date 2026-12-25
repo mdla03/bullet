@@ -6,6 +6,7 @@ import { depositNote, getDepositTx } from "./deposit";
 import { postNote } from "./notes";
 import { fetchPath } from "./pool_path";
 import type { CheckDeps, Custody, PayDeps } from "./round_payment";
+import { roundStore } from "./round_store";
 
 async function post<T>(path: string, body: unknown): Promise<T> {
   const res = await apiFetch(path, { method: "POST", body: JSON.stringify(body) });
@@ -15,6 +16,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const realCheckDeps: CheckDeps = {
+  store: roundStore,
   postNote,
   commitInvite: async (r, { custodyStellarAddress, custodySecret }) => {
     await post("/invite/commit", {
