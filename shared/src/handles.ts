@@ -65,7 +65,13 @@ export interface HandleType {
   profileUrl(canonical: string): string | null;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Plain ASCII addresses only. "mailto:bob@example.com", "<bob@example.com>" or
+// an address with an invisible character must not parse: it would be a different
+// key from Bob's, so a payment would go out as an invite instead of to him. The
+// first character is stricter than the mail standard so that a stray leading
+// quote or bullet is caught too.
+const EMAIL_RE =
+  /^[a-z0-9_](?:\.?[a-z0-9_!#$%&'*+/=?^`{|}~-])*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** Strips a leading "<ns>:" and, when `stripAt` is set, a leading "@" too.
  *  parse() call sites pass stripAt so a canonical form fed back through
@@ -85,8 +91,8 @@ function namespace(type: string, body: string): string {
 }
 
 function parseEmailLike(input: string): string | null {
-  const t = input.trim().toLowerCase();
-  return EMAIL_RE.test(t) ? t : null;
+  const t = input.trim();
+  return EMAIL_RE.test(t) ? t.toLowerCase() : null;
 }
 
 function parseX(input: string): string | null {

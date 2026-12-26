@@ -120,15 +120,80 @@ test("a name that fits several platforms is not paid to whoever has it on one", 
     });
     assert.equal(isPayable(typed, foundOn("telegram")), false);
   }
-  assert.equal(isPayable("alice", foundOn("x")), false);
+  // "@alice" is also how X handles are stored, but it does not say X.
+  for (const typed of ["alice", "@alice", " @Alice"]) {
+    assert.deepEqual(classify(typed, foundOn("x")), {
+      status: "invalid",
+      reason: "Could mean more than one account. Found x:alice. Write that if it is who you mean.",
+    });
+    assert.equal(isPayable(typed, foundOn("x")), false);
+  }
+});
+
+test("x:alice is paid and a typed @alice in the same list is not", async () => {
+  const rows = parseRound("x:alice,1\n@alice,2", XLM);
+  const checks = await checkHandles(rows, new Map(), { resolve: async () => foundOn("x"), sleep: noSleep });
+  const plan = planRound(rows, checks, [], new Set([1, 2]));
+  assert.deepEqual(plan.map((p) => p.payable), [true, false]);
+  assert.equal(plan[0].check?.handle, "@alice");
+  assert.match(plan[1].problem!, /Found x:alice/);
+});
+
+/** Text around, or inside, an address that must not count as an address. */
+const NOT_ADDRESSES = [
+  "mailto:bob@example.com",
+  "email:bob@example.com",
+  "google:bob@example.com",
+  "x:bob@example.com",
+  "<bob@example.com>",
+  "Bob<bob@example.com>",
+  "'bob@example.com'",
+  "'bob@example.com",
+  "bob@example.com.",
+  "bob@exam\u200bple.com",
+  "bob@example.com\u200b",
+  "b\u00adob@example.com",
+  "b\u043eb@example.com",
+];
+
+test("a decorated address is not paid, whatever the resolver says", () => {
+  for (const typed of NOT_ADDRESSES) {
+    // An older resolver offers the text itself as an invite.
+    const reply = { status: 404, body: { found: false, candidates: [candidate(handleKey(typed))] } };
+    for (const r of [reply, foundOn("google")]) {
+      assert.deepEqual(classify(typed, r), { status: "invalid", reason: "Not a handle Bullet can pay." }, typed);
+      assert.equal(isPayable(typed, r), false, typed);
+    }
+  }
+});
+
+test("a decorated second line does not pay the same person twice", async () => {
+  for (const typed of NOT_ADDRESSES) {
+    const rows = parseRound(`bob@example.com,1\n${typed},1`, XLM);
+    const checks = await checkHandles(rows, new Map(), {
+      resolve: async (h) =>
+        h === "bob@example.com"
+          ? foundOn("google")
+          : { status: 404, body: { found: false, candidates: [candidate(handleKey(h))] } },
+      sleep: noSleep,
+    });
+    const plan = planRound(rows, checks, [], new Set());
+    assert.deepEqual(plan.map((p) => p.payable), [true, false], typed);
+    assert.equal(plan[1].problem, "Not a handle Bullet can pay.", typed);
+  }
+});
+
+test("ordinary addresses are paid", () => {
+  for (const typed of ["bob+pay@example.com", "bob.b.smith@mail.example.co.uk", "bob-b_1@my-example2.com", "o'brien@example.com"]) {
+    assert.deepEqual(classify(typed, foundOn("google")), { status: "registered", handle: typed, address: "G", pubKeyHex: undefined });
+    assert.deepEqual(classify(typed, { status: 404, body: { found: false, candidates: [candidate(typed)] } }), { status: "invite", handle: typed });
+  }
 });
 
 test("text that names one account is accepted", () => {
   const cases: [string, HandleTypeId, string][] = [
     ["telegram:alice", "telegram", "telegram:alice"],
     ["Telegram:Alice", "telegram", "telegram:alice"],
-    ["@alice", "x", "@alice"],
-    [" @Alice", "x", "@alice"],
     ["x:alice", "x", "@alice"],
     ["github:@alice", "github", "github:alice"],
     // Only GitHub allows a hyphen, only Discord a period.
@@ -157,7 +222,9 @@ test("one leftover candidate does not turn a bare name into an invite", () => {
   const reply = { status: 404, body: { found: false, candidates: [candidate("@a")] } };
   assert.match((classify("a", reply) as { reason: string }).reason, /Write x:a if that is who you mean/);
   assert.equal(isPayable("a", reply), false);
-  assert.deepEqual(classify("@a", reply), { status: "invite", handle: "@a" });
+  assert.match((classify("@a", reply) as { reason: string }).reason, /Write x:a if that is who you mean/);
+  assert.equal(isPayable("@a", reply), false);
+  assert.deepEqual(classify("x:a", reply), { status: "invite", handle: "@a" });
 });
 
 test("a failed lookup is not paid", () => {

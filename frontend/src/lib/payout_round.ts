@@ -56,13 +56,9 @@ export interface ResolverReply {
   body: Partial<ResolveResult>;
 }
 
-/** The one account the typed text names: the only reading any handle type gives
- *  it, or else the text itself. A bare "alice" fits several platforms, so it
- *  never equals a canonical handle. Google and email read an address the same. */
-function namedHandle(typed: string): string {
-  const readings = new Set(enabledHandleTypes().flatMap((t) => t.parse(typed) ?? []));
-  return readings.size === 1 ? [...readings][0] : handleKey(typed);
-}
+/** Every account the typed text could name. "alice" and "@alice" fit several
+ *  platforms, "x:alice" only one. Google and email read an address the same. */
+const readings = (typed: string) => [...new Set(enabledHandleTypes().flatMap((t) => t.parse(typed) ?? []))];
 
 /** What to write in the list for a canonical handle. "@name" is also a reading
  *  of names on other platforms, so X is spelled out. */
@@ -71,13 +67,17 @@ const listForm = (handle: string) => handle.replace(/^@/, "x:");
 /** Only a 404 means "nobody owns this handle". Any other failure must not turn
  *  into an invite, which would send money to someone who may already be here. */
 export function classify(typed: string, { status, body }: ResolverReply): HandleCheck {
+  const accounts = readings(typed);
+  // Decided here, whatever the resolver made of the text.
+  if (accounts.length === 0) return { status: "invalid", reason: "Not a handle Bullet can pay." };
+  const named = accounts.length === 1 ? accounts[0] : undefined;
   if (status === 200 && body.found && body.stellarAddress) {
     const handle = body.type && getHandleType(body.type)?.parse(typed);
     // Without the matched handle there is no telling who would be paid.
     if (!handle) return { status: "unchecked", reason: "The resolver could not check this handle." };
     // The resolver matches a bare name on any platform. A round cannot be
     // refunded, so the list itself has to say which account it means.
-    if (handle !== namedHandle(typed))
+    if (handle !== named)
       return {
         status: "invalid",
         reason: `Could mean more than one account. Found ${listForm(handle)}. Write that if it is who you mean.`,
@@ -93,7 +93,7 @@ export function classify(typed: string, { status, body }: ResolverReply): Handle
     // One candidate can still be a guess: the resolver drops a GitHub name it
     // could not confirm.
     const [{ handle }] = candidates;
-    if (handle !== namedHandle(typed))
+    if (handle !== named)
       return { status: "invalid", reason: `Could mean more than one account. Write ${listForm(handle)} if that is who you mean.` };
     return { status: "invite", handle };
   }
