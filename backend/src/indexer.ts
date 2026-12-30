@@ -71,6 +71,21 @@ const LOST_LEAVES = new Set(
     .map((x) => parseInt(x, 10))
 );
 
+// The stored cursor stays this many ledgers behind the RPC's tip, so every poll
+// re-reads them. A poll can miss an event in a ledger its response claims to
+// cover, and a cursor at the tip would then skip that deposit for good. 12
+// ledgers is about 60 s, twice the 30 s after which an RPC node reports itself
+// unhealthy (stellar-rpc max-healthy-ledger-latency).
+const OVERLAP_LEDGERS = 12;
+// A leaf still missing once it is past the overlap gets a rescan over this many
+// ledgers, then 10x as many on each retry until the rescan reaches the oldest
+// ledger the RPC retains. After that, retry about once an hour.
+const HEAL_LOOKBACK = 1000;
+const HEAL_RETRY_LEDGERS = 720;
+// Missing leaf index -> lookback of its next rescan and the ledger it is due at.
+// Memory only: after a restart a leaf still missing starts over.
+const healing = new Map<number, { lookback: number; dueAt: number }>();
+
 /** Ledger encoded in an RPC event cursor ("<toid>-<n>", ledger = toid >> 32). */
 function cursorLedger(cursor: string): number {
   return Number(BigInt(cursor.split("-")[0]) >> 32n);
@@ -119,6 +134,7 @@ export async function pollOnce(): Promise<{ inserted: number }> {
   }
 
   let inserted = 0;
+  let caughtUp = false;
   for (let page = 1; ; page++) {
     // Decode this page's leaves first; write order (Postgres, then the disk
     // cache) is applied once below instead of per event.
@@ -157,17 +173,44 @@ export async function pollOnce(): Promise<{ inserted: number }> {
     }
     // This page's leaves are stored, so its ledgers are done. A full page's
     // cursor can point mid-ledger, so stop one ledger short and let the
-    // already-have check absorb the re-scan.
-    const scanned = Math.min(cursorLedger(res.cursor) - 1, res.latestLedger);
+    // already-have check absorb the re-scan. Near the tip, hold back further.
+    const scanned = Math.min(cursorLedger(res.cursor) - 1, res.latestLedger - OVERLAP_LEDGERS);
     if (scanned >= start) await store.setCursor(scanned);
-    const caughtUp =
+    caughtUp =
       res.events.length < PAGE_LIMIT && cursorLedger(res.cursor) >= res.latestLedger;
     if (caughtUp || page >= MAX_PAGES) break;
     res = await rpc.getEvents({ cursor: res.cursor, filters, limit: PAGE_LIMIT });
   }
 
-  await maybePostRoot(rpc);
+  const chainIndex = await maybePostRoot(rpc);
+  // Mid-backfill, missing leaves are just not reached yet.
+  if (caughtUp) await healMissing(chainIndex, res.latestLedger, res.oldestLedger);
   return { inserted };
+}
+
+/** Rewind the cursor when a leaf stays missing after the overlap has passed it,
+ *  so the next poll rescans. Only moves the cursor: the root guard still decides
+ *  what gets posted, so a leaf that is never found keeps blocking the root. */
+async function healMissing(chainIndex: number, latest: number, oldest: number): Promise<void> {
+  const missing = leaves.missing();
+  for (let i = leaves.count(); i < chainIndex; i++) missing.push(i);
+  const wanted = new Set(missing.filter((i) => !LOST_LEAVES.has(i)));
+  for (const i of healing.keys()) if (!wanted.has(i)) healing.delete(i);
+  for (const i of wanted)
+    if (!healing.has(i)) healing.set(i, { lookback: HEAL_LOOKBACK, dueAt: latest + OVERLAP_LEDGERS });
+
+  const due = [...healing].filter(([, h]) => latest >= h.dueAt);
+  if (due.length === 0) return;
+  const lookback = due.reduce((max, [, h]) => Math.max(max, h.lookback), 0);
+  const from = Math.max(oldest, latest - lookback);
+  await store.setCursor(from - 1);
+  const dueAt = latest + (from === oldest ? HEAL_RETRY_LEDGERS : OVERLAP_LEDGERS);
+  for (const [i] of due)
+    healing.set(i, { lookback: from === oldest ? lookback : lookback * 10, dueAt });
+  console.warn(
+    `[indexer] SELF-HEAL: ${due.length} leaf(s) still missing, first is ${due[0][0]}. ` +
+      `Rescanning from ledger ${from}; next attempt no earlier than ledger ${dueAt}.`
+  );
 }
 
 /** Read a u32/u64 unit variant (e.g. DataKey::Index) from instance storage. */
@@ -205,8 +248,9 @@ async function isKnownRoot(rpc: StellarSdk.rpc.Server, rootDec: string): Promise
 
 /** Post the root only when the tree provably matches the chain (no holes, and
  *  count == contract Index): a root over a wrong tree strands every note
- *  placed after the error. Skips the tx when the root is already on-chain. */
-async function maybePostRoot(rpc: StellarSdk.rpc.Server): Promise<void> {
+ *  placed after the error. Skips the tx when the root is already on-chain.
+ *  Returns the contract Index it checked against. */
+async function maybePostRoot(rpc: StellarSdk.rpc.Server): Promise<number> {
   const chainIndex = await readInstanceNumber(rpc, "Index");
   const holes = leaves.missing().filter((i) => !LOST_LEAVES.has(i));
   if (leaves.count() !== chainIndex || holes.length > 0) {
@@ -214,12 +258,13 @@ async function maybePostRoot(rpc: StellarSdk.rpc.Server): Promise<void> {
       `[indexer] RECONCILE MISMATCH: tree has ${leaves.count()} slot(s), contract Index is ${chainIndex}, ` +
         `missing leaves [${holes.slice(0, 20).join(",")}${holes.length > 20 ? ",..." : ""}]. Not posting a root.`
     );
-    return;
+    return chainIndex;
   }
   const root = tree.root();
-  if (await isKnownRoot(rpc, root)) return;
+  if (await isKnownRoot(rpc, root)) return chainIndex;
   await postRoot(root);
   console.log(`[indexer] root posted over ${chainIndex} leaf slot(s)`);
+  return chainIndex;
 }
 
 /** Publish the current tree root on-chain (admin/relayer). */

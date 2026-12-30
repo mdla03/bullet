@@ -107,6 +107,40 @@ describe("handle registry: canonical forms are globally unique", () => {
   });
 });
 
+describe("handle registry: email addresses", () => {
+  const email = getHandleType("email")!;
+
+  it("accepts ordinary addresses", () => {
+    for (const addr of [
+      "bob@example.com",
+      "bob+pay@example.com",
+      "bob.b.smith@mail.example.co.uk",
+      "bob-b_1@my-example2.com",
+      "o'brien@example.com",
+    ])
+      assert.equal(email.parse(addr), addr);
+  });
+
+  it("rejects text around or inside an address, which would be a different key", () => {
+    for (const raw of [
+      "mailto:bob@example.com",
+      "email:bob@example.com",
+      "google:bob@example.com",
+      "x:bob@example.com",
+      "<bob@example.com>",
+      "Bob<bob@example.com>",
+      "'bob@example.com'",
+      "'bob@example.com",
+      "bob@example.com.",
+      "bob@exam\u200bple.com", // zero-width space
+      "bob@example.com\u200b",
+      "b\u00adob@example.com", // soft hyphen
+      "b\u043eb@example.com", // Cyrillic o
+    ])
+      for (const t of HANDLE_TYPES) assert.equal(t.parse(raw), null, `${t.id} accepted ${JSON.stringify(raw)}`);
+  });
+});
+
 describe("handle registry: identityProviders are pairwise disjoint", () => {
   it("the real registry does not throw", () => {
     assert.doesNotThrow(() => assertDisjointIdentityProviders(HANDLE_TYPES));

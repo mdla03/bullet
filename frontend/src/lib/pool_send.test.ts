@@ -14,6 +14,7 @@ import {
   balanceByToken,
   listNotes,
   listOutgoing,
+  updateNote,
   type StoredNote,
 } from "./pool_wallet";
 import { recoverPoolNotes } from "./pool_recover";
@@ -146,6 +147,18 @@ test("transfer definitely fails: no delivery, source released, change not counte
   assert.equal(statusOf(t.transfers[0].changeNote.secret), "failed");
   assert.deepEqual(balanceByToken(ADDR), { 1: 90_000_000n });
   assert.equal(listOutgoing(ADDR)[0].state, "dead");
+});
+
+test("rollback leaves a source that was found spent mid-send as spent", async () => {
+  const t = setup({
+    notes: [ready("big", 90_000_000n)],
+    duringTransfer: () => updateNote(ADDR, "big", { status: "spent" }),
+    transferError: new Error("nullifier used"),
+  });
+  await assert.rejects(() => poolSend(ADDR, input(25_000_000n), t.deps), /nullifier used/);
+  assert.equal(statusOf("big"), "spent");
+  assert.equal(statusOf(t.transfers[0].changeNote.secret), "failed", "the rest is still rolled back");
+  assert.deepEqual(balanceByToken(ADDR), {});
 });
 
 test("a failed backup aborts before any transfer and rolls back", async () => {

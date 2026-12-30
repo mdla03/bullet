@@ -73,12 +73,30 @@ export async function recoverPoolNotes(
   deps: RecoverDeps
 ): Promise<RecoverResult> {
   const now = deps.now ?? (() => new Date().toISOString());
-  const held = new Set(listNotes(address).map((s) => noteCommitment(s.note)));
-  const sending = new Set(listOutgoing(address).map((o) => noteCommitment(o.recipientNote)));
   let added = 0;
   let markedSpent = 0;
 
-  for (const p of await deps.fetchPayloads()) {
+  // Started now, awaited after the spent check below. The async wrapper turns a
+  // synchronous throw into a rejection, and the no-op catch keeps an early
+  // rejection from being reported as unhandled. The await still throws it.
+  const payloads = (async () => deps.fetchPayloads())();
+  payloads.catch(() => {});
+
+  // Notes already held locally may have been spent, here or from another
+  // device. Checked before the registry result is used so an outage there
+  // cannot leave a spent note showing as ready.
+  for (const s of listNotes(address)) {
+    if (s.status === "spent") continue;
+    if (await deps.isSpent(s.note)) {
+      updateNote(address, s.note.secret, { status: "spent" });
+      markedSpent++;
+    }
+  }
+
+  const held = new Set(listNotes(address).map((s) => noteCommitment(s.note)));
+  const sending = new Set(listOutgoing(address).map((o) => noteCommitment(o.recipientNote)));
+
+  for (const p of await payloads) {
     if (p.kind !== "pool") continue;
     const note = payloadToNote(p);
     if (p.deliverTo) {
@@ -116,15 +134,9 @@ export async function recoverPoolNotes(
     added++;
   }
 
-  // Notes already held locally may have been spent from another device, or
-  // placed by the indexer since they were stored.
+  // Notes already held locally may have been placed by the indexer since they
+  // were stored.
   for (const s of listNotes(address)) {
-    if (s.status === "spent") continue;
-    if (await deps.isSpent(s.note)) {
-      updateNote(address, s.note.secret, { status: "spent" });
-      markedSpent++;
-      continue;
-    }
     if (s.status !== "pending" && s.status !== "failed") continue;
     const idx = await deps.getPathIndices(noteCommitment(s.note));
     if (idx) {
