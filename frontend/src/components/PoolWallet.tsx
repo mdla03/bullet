@@ -5,6 +5,7 @@ import { FreighterGate, useFreighterGate } from "@/components/FreighterGate";
 import { deriveStealthDigest } from "@/lib/stealth";
 import { recoverPoolNotes } from "@/lib/pool_recover";
 import { depositExistingNote, withdrawNote } from "@/lib/pool_ops";
+import { postActivity } from "@/lib/api";
 import { poolFund } from "@/lib/pool_fund";
 import { settleWithdrawError, WITHDRAW_LANDED } from "@/lib/pool_withdraw";
 import { reconcilePool } from "@/lib/pool_reconcile";
@@ -117,7 +118,7 @@ export default function PoolWallet() {
     try {
       // The note is saved and backed up before the deposit; a failed deposit
       // marks it failed, an unconfirmed one stays pending until the chain says.
-      await poolFund(
+      const { txHash: fundTx } = await poolFund(
         address,
         {
           amount: stroops,
@@ -130,6 +131,7 @@ export default function PoolWallet() {
           deposit: (n) => depositExistingNote(address, n, signTx, setBusy),
         }
       );
+      postActivity({ type: "fund", amount: Number(stroops), tokenId, txHash: fundTx });
       setAmount("");
       setPanel(null);
     } catch (e) {
@@ -171,6 +173,7 @@ export default function PoolWallet() {
     try {
       const txHash = await withdrawNote(address, s.note, address, signTx, setBusy);
       updateNote(address, s.note.secret, { status: "spent", spentTx: txHash });
+      postActivity({ type: "withdraw", amount: Number(s.note.value), tokenId: s.note.tokenId, txHash });
     } catch (e) {
       setError(await settleWithdrawError(address, s.note, e, realReconcileDeps(address).isSpent));
     } finally {

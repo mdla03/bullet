@@ -11,6 +11,8 @@ const RAW: RawMetrics = {
   transactions: 40,
   sends: 25,
   claims: 15,
+  pool_funds: 4,
+  pool_withdrawals: 6,
   active_accounts: 9,
   volume: { "1": 5_000_000, "0": 120_000_000 },
   daily: [{ date: "2026-10-01", sends: 2, claims: 1 }],
@@ -33,6 +35,8 @@ test("counts stay what Postgres reported", () => {
   assert.equal(m.transactions, 40);
   assert.equal(m.sends, 25);
   assert.equal(m.claims, 15);
+  assert.equal(m.poolFunds, 4);
+  assert.equal(m.poolWithdrawals, 6);
   assert.equal(m.activeAccounts, 9);
   assert.equal(m.walletsConnected, 14);
   assert.equal(m.walletsAttached, 10);

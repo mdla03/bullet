@@ -3,6 +3,7 @@ import {
   handleTypeForCanonical,
   handleTypeForIdentityProvider,
 } from "@zeekpay/shared";
+import type { ActivityType } from "./api";
 
 /** Every handle type in registry order, so a platform with nothing yet still
  *  shows as a zero rather than vanishing. A missing row and a zero row mean
@@ -28,6 +29,8 @@ export interface RawMetrics {
   transactions: number;
   sends: number;
   claims: number;
+  pool_funds: number;
+  pool_withdrawals: number;
   active_accounts: number;
   volume: Record<string, number>;
   daily: { date: string; sends: number; claims: number }[];
@@ -38,7 +41,7 @@ export interface RawMetrics {
   handles: Record<string, number>;
   sends_by_handle: Record<string, number>;
   recent: {
-    type: "send" | "claim";
+    type: ActivityType;
     amount: number;
     token_id: number | null;
     tx_hash: string | null;
@@ -92,6 +95,8 @@ export function mapMetrics(raw: RawMetrics) {
     transactions: raw.transactions,
     sends: raw.sends,
     claims: raw.claims,
+    poolFunds: raw.pool_funds,
+    poolWithdrawals: raw.pool_withdrawals,
     activeAccounts: raw.active_accounts,
     // Already lowest token id first: the keys are integer-like, and JS iterates
     // those in ascending numeric order whatever the json listed them in. A
