@@ -4,7 +4,7 @@ import { describe, it, before, after, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { StrKey } from "@stellar/stellar-base";
+import { Keypair, StrKey, hash } from "@stellar/stellar-base";
 import { ACCOUNT_WASM_HASH, WEBAUTHN_VERIFIER } from "./passkey_config.js";
 import type { SmartAccountState } from "./passkey_chain.js";
 
@@ -47,9 +47,12 @@ function account(): SmartAccountState {
   };
 }
 
-const { verifyLinkWalletSig, passkeyLinkError, buildPasskeyLinkChallenge } = await import(
-  "./verify.js"
-);
+const {
+  verifyLinkWalletSig,
+  passkeyLinkError,
+  buildPasskeyLinkChallenge,
+  buildLinkWalletChallenge,
+} = await import("./verify.js");
 
 function assertion(
   over: {
@@ -146,19 +149,29 @@ describe("passkeyLinkError", () => {
   });
 });
 
-describe("POST /wallet/link with a smart account", () => {
+describe("POST /wallet/link", () => {
   let chain: SmartAccountState | null = null;
+  let chainDown = false;
+  let chainReads = 0;
+  let user = USER;
   const attached: { stellar_address: string; bullet_pubkey: string; signature: string }[] = [];
 
   mock.module(new URL("./passkey_chain.js", import.meta.url).href, {
-    namedExports: { readSmartAccount: async () => chain, readWasmHash: async () => null },
+    namedExports: {
+      readSmartAccount: async () => {
+        chainReads++;
+        if (chainDown) throw new Error("rpc down");
+        return chain;
+      },
+      readWasmHash: async () => null,
+    },
   });
   mock.module(new URL("./supabase.js", import.meta.url).href, {
     namedExports: {
       serviceClient: {},
       verifyJwt: async () => USER,
       requireAuth: (req: { userId?: string }, _res: unknown, next: () => void) => {
-        req.userId = USER;
+        req.userId = user;
         next();
       },
     },
@@ -190,6 +203,10 @@ describe("POST /wallet/link with a smart account", () => {
   beforeEach(() => {
     attached.length = 0;
     chain = account();
+    chainDown = false;
+    chainReads = 0;
+    user = USER;
+    process.env.PASSKEY_ENABLED = "1";
   });
 
   const post = (body: object) =>
@@ -205,6 +222,78 @@ describe("POST /wallet/link with a smart account", () => {
     assert.deepEqual(attached, [
       { stellar_address: CONTRACT, bullet_pubkey: PUBKEY, signature: `passkey:${a.signature}` },
     ]);
+  });
+
+  it("refuses a C address before reading the chain when the switch is off", async () => {
+    for (const value of ["", "0", "true"]) {
+      process.env.PASSKEY_ENABLED = value;
+      const res = await post({ assertion: assertion() });
+      assert.equal(res.status, 503);
+      assert.equal(((await res.json()) as { error: string }).error, "passkey_disabled");
+    }
+    assert.equal(chainReads, 0);
+    assert.equal(attached.length, 0);
+  });
+
+  it("answers 503 when the chain cannot be read", async () => {
+    chainDown = true;
+    const res = await post({ assertion: assertion() });
+    assert.equal(res.status, 503);
+    assert.equal(((await res.json()) as { error: string }).error, "unavailable");
+  });
+
+  it("falls back to the frontend rpId when PASSKEY_RP_ID is empty", async () => {
+    process.env.PASSKEY_RP_ID = "";
+    process.env.NEXT_PUBLIC_PASSKEY_RP_ID = "rp.example";
+    try {
+      assert.equal((await post({ assertion: assertion({ rpId: "rp.example" }) })).status, 200);
+    } finally {
+      delete process.env.PASSKEY_RP_ID;
+      delete process.env.NEXT_PUBLIC_PASSKEY_RP_ID;
+    }
+  });
+
+  const freighter = Keypair.random();
+  /** SEP-53 signature over the link challenge, as Freighter makes it. */
+  const freighterLink = (signer = freighter, userId = user) => {
+    const message = Buffer.concat([
+      Buffer.from("Stellar Signed Message:\n"),
+      buildLinkWalletChallenge(userId),
+    ]);
+    return {
+      stellarAddress: freighter.publicKey(),
+      signature: signer.sign(hash(message)).toString("hex"),
+    };
+  };
+
+  it("links a Freighter wallet with the switch off", async () => {
+    delete process.env.PASSKEY_ENABLED;
+    const link = freighterLink();
+    assert.equal((await post(link)).status, 200);
+    assert.deepEqual(attached, [
+      { stellar_address: link.stellarAddress, bullet_pubkey: PUBKEY, signature: link.signature },
+    ]);
+  });
+
+  it("rejects a Freighter signature by another key or for another user", async () => {
+    for (const bad of [freighterLink(Keypair.random()), freighterLink(freighter, "usr_other")]) {
+      const res = await post(bad);
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), { error: "invalid_signature" });
+    }
+    assert.equal(attached.length, 0);
+  });
+
+  it("rate limits C addresses per user, and never Freighter", async () => {
+    user = "usr_limited";
+    chain = null;
+    const codes: number[] = [];
+    for (let i = 0; i < 11; i++) codes.push((await post({ assertion: assertion() })).status);
+    assert.deepEqual(codes, [...Array(10).fill(400), 429]);
+    assert.equal(chainReads, 10);
+    for (let i = 0; i < 12; i++) assert.equal((await post(freighterLink())).status, 200);
+    user = "usr_unlimited";
+    assert.equal((await post({ assertion: assertion() })).status, 400);
   });
 
   it("ignores account state sent by the client", async () => {

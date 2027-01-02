@@ -29,6 +29,9 @@ export async function readWasmHash(contractId: string): Promise<string | null> {
   return executable.wasmHash().toString("hex");
 }
 
+/** The contract ran and refused the call, as opposed to the RPC failing. */
+class ContractRefused extends Error {}
+
 async function simulate(contractId: string, method: string, ...args: StellarSdk.xdr.ScVal[]) {
   const server = new StellarSdk.rpc.Server(RPC_URL);
   // Simulation only: the source account and sequence are never checked.
@@ -40,13 +43,17 @@ async function simulate(contractId: string, method: string, ...args: StellarSdk.
     .setTimeout(30)
     .build();
   const sim = await server.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim) && sim.error.startsWith("HostError:")) {
+    throw new ContractRefused(`${method} refused`);
+  }
   if (StellarSdk.rpc.Api.isSimulationError(sim) || !sim.result) {
     throw new Error(`${method} simulation failed`);
   }
   return StellarSdk.scValToNative(sim.result.retval);
 }
 
-/** Null when the address is not a readable smart account with rule 0. */
+/** Null when the address is not a smart account with rule 0. Throws when the
+ * chain could not be read. */
 export async function readSmartAccount(contractId: string): Promise<SmartAccountState | null> {
   const wasmHash = await readWasmHash(contractId);
   if (!wasmHash) return null;
@@ -58,7 +65,8 @@ export async function readSmartAccount(contractId: string): Promise<SmartAccount
       StellarSdk.xdr.ScVal.scvU32(0)
     )) as ContextRule;
     return { wasmHash, ruleCount, rule };
-  } catch {
-    return null;
+  } catch (e) {
+    if (e instanceof ContractRefused) return null;
+    throw e;
   }
 }

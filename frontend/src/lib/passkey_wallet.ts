@@ -1,6 +1,6 @@
 // Passkey smart accounts (smart-account-kit). Deployment and fees go through
 // the backend relay; the browser holds no relayer key.
-import type { SmartAccountKit, SmartAccountConfig } from "smart-account-kit";
+import type { RelayerResponse, SmartAccountKit, SmartAccountConfig } from "smart-account-kit";
 
 // Testnet artifacts of smart-account-kit@0.10.0. The backend pins the same
 // values (backend/src/passkey_config.ts); change both together.
@@ -9,7 +9,7 @@ export const ACCOUNT_WASM_HASH =
 export const WEBAUTHN_VERIFIER =
   "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F";
 
-export type PasskeyErrorCode = "cancelled" | "unsupported" | "not-found" | "failed";
+export type PasskeyErrorCode = "cancelled" | "unsupported" | "not-found" | "failed" | "unknown";
 
 export class PasskeyError extends Error {
   constructor(
@@ -24,6 +24,19 @@ export class PasskeyError extends Error {
 
 export const PRF_UNSUPPORTED =
   "This passkey cannot create Bullet keys. Your browser or authenticator does not support the WebAuthn PRF extension. Try a different device or browser, or connect a Stellar wallet.";
+
+/** The deployment was sent, but nobody knows yet whether it landed. */
+function unknownOutcome(hash?: string, transactionId?: string): PasskeyError {
+  const reference = hash
+    ? ` Transaction hash: ${hash}`
+    : transactionId
+      ? ` Relayer transaction id: ${transactionId}`
+      : "";
+  return new PasskeyError(
+    "unknown",
+    `The transaction was sent but not confirmed. Your smart account may still have been created, so check before you create another one.${reference}`
+  );
+}
 
 export function passkeyRpId(): string {
   return process.env.NEXT_PUBLIC_PASSKEY_RP_ID || window.location.hostname;
@@ -79,17 +92,54 @@ export function requirePrf(webAuthn: WebAuthn): WebAuthn {
   };
 }
 
+type Post = (path: string, init: RequestInit) => Promise<Response>;
+
+/** Replaces the kit's relayer `send`, which has no way to add the session token. */
+export function relaySend(post: Post) {
+  return async (func: string, auth: string[]): Promise<RelayerResponse> => {
+    let res: Response;
+    try {
+      res = await post("/relay", {
+        method: "POST",
+        body: JSON.stringify({ func, auth }),
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (err) {
+      // fetch fails with a TypeError or DOMException, maybe after the relay got
+      // the request. Anything else, such as no session, was never sent.
+      if (err instanceof TypeError || err instanceof DOMException) throw unknownOutcome();
+      throw err;
+    }
+    const body = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      outcome?: string;
+      error?: string;
+      detail?: string;
+      data?: { hash?: string; transactionId?: string };
+    } | null;
+    const { hash, transactionId } = body?.data ?? {};
+    const unknown = body ? body.outcome === "unknown" : res.ok || res.status >= 500;
+    // With a hash the kit can poll the chain for the real outcome.
+    if ((body?.success || unknown) && hash) return { success: true, hash, transactionId };
+    if (body?.success || unknown) throw unknownOutcome(hash, transactionId);
+    return { success: false, error: body?.detail ?? body?.error ?? `Relay failed (${res.status}).` };
+  };
+}
+
 let kit: Promise<SmartAccountKit> | null = null;
 
 export function passkeyKit(): Promise<SmartAccountKit> {
   kit ??= (async () => {
     const { SmartAccountKit, IndexedDBStorage } = await import("smart-account-kit");
     const webAuthn = await import("@simplewebauthn/browser");
-    return new SmartAccountKit({
+    const { apiFetch } = await import("./api");
+    const made = new SmartAccountKit({
       ...passkeyConfig(),
       storage: new IndexedDBStorage(),
       webAuthn: requirePrf(webAuthn),
     });
+    made.relayer!.send = relaySend(apiFetch);
+    return made;
   })();
   return kit;
 }
@@ -112,8 +162,13 @@ export async function createPasskeyWallet(
       authenticatorSelection: { residentKey: "required" },
     });
     // The address is only a prediction until the deployment lands.
-    if (!result.submitResult?.success) {
-      const reason = result.submitResult?.error.message ?? "";
+    const submit = result.submitResult;
+    if (!submit?.success) {
+      // The kit wraps what relaySend throws.
+      if (submit?.error.cause instanceof PasskeyError) throw submit.error.cause;
+      const reason = submit?.error.message ?? "";
+      // A hash means it was sent. Only an on-chain failure settles it.
+      if (submit?.hash && !reason.includes("failed on-chain")) throw unknownOutcome(submit.hash);
       throw new PasskeyError("failed", `The smart account was not deployed. ${reason}`.trim());
     }
     return { contractId: result.contractId, credentialId: result.credentialId };

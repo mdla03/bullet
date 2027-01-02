@@ -1,5 +1,5 @@
 // Run: node --import tsx/esm --test src/lib/passkey_wallet.test.ts
-import { describe, it, before } from "node:test";
+import { describe, it, before, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -7,7 +7,9 @@ import {
   connectPasskeyWallet,
   createPasskeyWallet,
   passkeyConfig,
+  passkeyKit,
   passkeyLinkChallenge,
+  relaySend,
   requirePrf,
   signPasskeyLink,
 } from "./passkey_wallet";
@@ -53,11 +55,84 @@ describe("createPasskeyWallet", () => {
     await assert.rejects(createPasskeyWallet("a", client(result)), code("failed"));
   });
 
+  it("says the account may exist, with the hash, when it was not confirmed", async () => {
+    const hash = "ab".repeat(32);
+    const error = new Error("Transaction confirmation timed out");
+    const result = { ...wallet, submitResult: { success: false, hash, error } };
+    await assert.rejects(createPasskeyWallet("a", client(result)), (err: unknown) => {
+      code("unknown")(err);
+      assert.match((err as Error).message, /may still have been created/);
+      assert.ok((err as Error).message.includes(hash));
+      return true;
+    });
+  });
+
+  it("fails when the deployment failed on-chain", async () => {
+    const error = new Error("Transaction failed on-chain");
+    const result = { ...wallet, submitResult: { success: false, hash: "ab".repeat(32), error } };
+    await assert.rejects(createPasskeyWallet("a", client(result)), code("failed"));
+  });
+
+  it("keeps an unknown outcome that the kit wrapped", async () => {
+    const cause = new PasskeyError("unknown", "sent");
+    const result = { ...wallet, submitResult: { success: false, error: new Error("x", { cause }) } };
+    await assert.rejects(createPasskeyWallet("a", client(result)), code("unknown"));
+  });
+
   it("reports a rejected prompt as cancelled, also when wrapped", async () => {
     for (const thrown of [rejectedPrompt(), new Error("wrapped", { cause: rejectedPrompt() })]) {
       const failing = { createWallet: async () => Promise.reject(thrown) } as never;
       await assert.rejects(createPasskeyWallet("a", failing), code("cancelled"));
     }
+  });
+});
+
+describe("relaySend", () => {
+  const hash = "ab".repeat(32);
+  const send = (body: unknown, status = 200) =>
+    relaySend(async () =>
+      new Response(typeof body === "string" ? body : JSON.stringify(body), { status })
+    )("func", ["auth"]);
+
+  it("is what the kit sends with, through apiFetch and its session token", async () => {
+    const sent: unknown[] = [];
+    mock.module(new URL("./api.ts", import.meta.url).href, {
+      namedExports: {
+        apiFetch: async (path: string, init: RequestInit) => {
+          sent.push([path, JSON.parse(String(init.body))]);
+          return new Response(JSON.stringify({ success: true, data: { hash } }));
+        },
+      },
+    });
+    const kit = await passkeyKit();
+    assert.equal((await kit.relayer!.send("func", ["auth"])).hash, hash);
+    assert.deepEqual(sent, [["/relay", { func: "func", auth: ["auth"] }]]);
+  });
+
+  it("hands the kit the hash of an unknown outcome, so it checks the chain", async () => {
+    const r = await send({ success: false, outcome: "unknown", data: { hash } }, 504);
+    assert.equal(r.success, true);
+    assert.equal(r.hash, hash);
+  });
+
+  it("is unknown without a hash, after a lost reply or an unreadable one", async () => {
+    const data = { transactionId: "tx-1" };
+    await assert.rejects(send({ success: false, outcome: "unknown", data }, 504), (err: unknown) => {
+      code("unknown")(err);
+      return (err as Error).message.includes("tx-1");
+    });
+    await assert.rejects(send({ success: true, data }), code("unknown"));
+    await assert.rejects(send("<html>", 502), code("unknown"));
+    for (const thrown of [new TypeError("fetch failed"), new DOMException("t", "TimeoutError")]) {
+      const lost = relaySend(async () => Promise.reject(thrown));
+      await assert.rejects(lost("func", []), code("unknown"));
+    }
+  });
+
+  it("is final when the backend refused or nothing was sent", async () => {
+    assert.deepEqual(await send({ success: false, error: "no" }, 502), { success: false, error: "no" });
+    const signedOut = relaySend(async () => Promise.reject(new Error("Not signed in")));
+    await assert.rejects(signedOut("func", []), /^Error: Not signed in$/);
   });
 });
 

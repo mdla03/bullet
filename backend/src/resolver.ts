@@ -14,6 +14,7 @@ import { githubUserExists } from "./github.js";
 import { requireAuth, serviceClient } from "./supabase.js";
 import { verifyLinkWalletSig, passkeyLinkError, type PasskeyAssertion } from "./verify.js";
 import * as passkeyChain from "./passkey_chain.js";
+import { PASSKEY_DISABLED, passkeyEnabled } from "./passkey_config.js";
 import { relayRouter } from "./relay.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { CONTRACT_ID, ADMIN_KEY } from "./chain_config.js";
@@ -74,8 +75,9 @@ function badRequest(res: Response, detail: string): void {
 // draining routes like /invite/prepare, which funds a custody account with real
 // XLM per call. For a single-process demo this is enough; a multi-instance
 // deploy needs a shared store (Redis).
-const rateBuckets = new Map<string, number[]>();
 export function rateLimit(maxPerWindow: number, windowMs: number) {
+  // Per limiter: a shared map lets one route use up, or trim, another's hits.
+  const rateBuckets = new Map<string, number[]>();
   return (req: Request, res: Response, next: NextFunction): void => {
     const key =
       (req as Request & { userId?: string }).userId ?? req.ip ?? "anon";
@@ -334,7 +336,21 @@ app.get("/me", requireAuth, or503(async (req, res) => {
 
 // ── /wallet/link: attach Stellar wallet to session user ───────────────────────
 
-app.post("/wallet/link", requireAuth, async (req: Request, res: Response) => {
+const isContractAddress = (address: unknown): address is string =>
+  typeof address === "string" && StellarSdk.StrKey.isValidContract(address);
+
+const passkeyLinkLimit = rateLimit(10, 10 * 60 * 1000);
+
+/** Switch and rate limit for C addresses only: each of those links reads the
+ *  chain. A G address passes straight through. */
+function passkeyLinkGate(req: Request, res: Response, next: NextFunction): void {
+  if (!isContractAddress(req.body?.stellarAddress)) return next();
+  if (!passkeyEnabled())
+    return void res.status(503).json({ error: "passkey_disabled", detail: PASSKEY_DISABLED });
+  passkeyLinkLimit(req, res, next);
+}
+
+app.post("/wallet/link", requireAuth, passkeyLinkGate, async (req: Request, res: Response) => {
   const userId = (req as Request & { userId?: string }).userId!;
   const { stellarAddress, zeekPayPubKey, signature, assertion, confirmMerge } = req.body as {
     stellarAddress?: string;
@@ -343,8 +359,7 @@ app.post("/wallet/link", requireAuth, async (req: Request, res: Response) => {
     assertion?: PasskeyAssertion;
     confirmMerge?: boolean;
   };
-  const isContract =
-    typeof stellarAddress === "string" && StellarSdk.StrKey.isValidContract(stellarAddress);
+  const isContract = isContractAddress(stellarAddress);
   if (!stellarAddress || !(isContract || STELLAR_RE.test(stellarAddress)))
     return void badRequest(res, "stellarAddress must be a valid Stellar address (G… or C…)");
   if (!zeekPayPubKey || !ZEEKPAY_KEY_RE.test(zeekPayPubKey))
@@ -375,7 +390,7 @@ app.post("/wallet/link", requireAuth, async (req: Request, res: Response) => {
           assertion,
           account,
           allowedOrigins: ALLOWED_ORIGINS,
-          rpId: process.env.PASSKEY_RP_ID ?? process.env.NEXT_PUBLIC_PASSKEY_RP_ID,
+          rpId: process.env.PASSKEY_RP_ID || process.env.NEXT_PUBLIC_PASSKEY_RP_ID,
         })
       : "account_not_found";
     if (failed) return void res.status(400).json({ error: "invalid_signature", detail: failed });
@@ -413,7 +428,7 @@ app.use(telegramRouter(rateLimit(10, 10 * 60 * 1000)));
 
 // ── /relay: fee-sponsored smart account transactions (relay.ts) ───────────────
 
-app.use(relayRouter(rateLimit(20, 10 * 60 * 1000)));
+app.use(relayRouter(requireAuth, rateLimit(20, 10 * 60 * 1000)));
 
 // ── /invite: send-to-unregistered flow ────────────────────────────────────────
 

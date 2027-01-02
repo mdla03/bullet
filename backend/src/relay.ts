@@ -10,7 +10,13 @@
 import { Router, type Request, type Response, type RequestHandler } from "express";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { CONTRACT_ID } from "./chain_config.js";
-import { ACCOUNT_WASM_HASH, DEPLOYER, WEBAUTHN_VERIFIER } from "./passkey_config.js";
+import {
+  ACCOUNT_WASM_HASH,
+  DEPLOYER,
+  PASSKEY_DISABLED,
+  WEBAUTHN_VERIFIER,
+  passkeyEnabled,
+} from "./passkey_config.js";
 import * as passkeyChain from "./passkey_chain.js";
 
 const { Address, xdr, scValToNative } = StellarSdk;
@@ -233,9 +239,26 @@ export function checkRelayRequest(
   return { func: func as string, auth: auth as string[], signer };
 }
 
-export function relayRouter(limit: RequestHandler): Router {
+interface UpstreamReply {
+  success?: boolean;
+  data?: {
+    transactionId?: string;
+    hash?: string;
+    status?: string;
+    code?: string;
+    details?: { id?: string; hash?: string };
+  };
+}
+
+const enabled: RequestHandler = (_req, res, next) => {
+  if (passkeyEnabled()) return next();
+  res.status(503).json({ success: false, error: PASSKEY_DISABLED });
+};
+
+/** `auth` runs before `limit`, so the limit counts per user. */
+export function relayRouter(auth: RequestHandler, limit: RequestHandler): Router {
   const router = Router();
-  router.post("/relay", limit, async (req: Request, res: Response) => {
+  router.post("/relay", enabled, auth, limit, async (req: Request, res: Response) => {
     const fail = (status: number, error: string) =>
       void res.status(status).json({ success: false, error });
 
@@ -249,22 +272,43 @@ export function relayRouter(limit: RequestHandler): Router {
       if (signer && (await passkeyChain.readWasmHash(signer)) !== ACCOUNT_WASM_HASH)
         reject("signer wasm hash");
 
-      const upstream = await fetch(process.env.OZ_CHANNELS_URL || DEFAULT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ params: { func, auth } }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      const json = (await upstream.json().catch(() => null)) as {
-        success?: boolean;
-        data?: { transactionId?: string; hash?: string; status?: string };
-      } | null;
-      if (!upstream.ok || json?.success !== true) {
-        console.error("[relay] upstream rejected:", upstream.status, JSON.stringify(json));
-        return fail(502, "The relayer did not accept the transaction");
+      let upstream: globalThis.Response | null = null;
+      let json: UpstreamReply | null = null;
+      try {
+        upstream = await fetch(process.env.OZ_CHANNELS_URL || DEFAULT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({ params: { func, auth } }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        json = (await upstream.json()) as UpstreamReply | null;
+      } catch (e) {
+        console.error("[relay] no readable reply:", e instanceof Error ? e.message : e);
       }
-      const { transactionId, hash, status } = json.data ?? {};
-      res.json({ success: true, data: { transactionId, hash, status } });
+
+      if (upstream?.ok && json?.success === true) {
+        const { transactionId, hash, status } = json.data ?? {};
+        return void res.json({ success: true, data: { transactionId, hash, status } });
+      }
+      console.error("[relay] upstream failed:", upstream?.status, JSON.stringify(json));
+
+      // Only a clear refusal is final. After a timeout, a dropped connection or
+      // a server error without a code, the transaction may still land.
+      const code = json?.data?.code;
+      const refused =
+        upstream !== null &&
+        json !== null &&
+        (code
+          ? code !== "WAIT_TIMEOUT"
+          : upstream.status < 500 && (json.success === false || !upstream.ok));
+      if (refused) return fail(502, "The relayer did not accept the transaction");
+      const { transactionId, hash, details } = json?.data ?? {};
+      res.status(504).json({
+        success: false,
+        outcome: "unknown",
+        error: "The transaction was submitted but its outcome is unknown",
+        data: { transactionId: transactionId ?? details?.id, hash: hash ?? details?.hash },
+      });
     } catch (e) {
       if (e instanceof RelayRejected) return fail(400, `Not allowed: ${e.message}`);
       console.error("[relay] failed:", e instanceof Error ? e.message : e);

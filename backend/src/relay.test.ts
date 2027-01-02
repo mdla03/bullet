@@ -300,6 +300,7 @@ describe("relay allowlist", () => {
 describe("POST /relay", () => {
   const upstreamCalls: { url: string; auth: string; body: unknown }[] = [];
   let upstreamReply = { success: true, data: { hash: "ab".repeat(32) } } as object;
+  let upstreamResponse: (() => Response) | null = null;
   let url = "";
   let close = () => {};
   const realFetch = globalThis.fetch;
@@ -313,11 +314,14 @@ describe("POST /relay", () => {
         auth: (init.headers as Record<string, string>).Authorization!,
         body: JSON.parse(String(init.body)),
       });
-      return new Response(JSON.stringify(upstreamReply));
+      return upstreamResponse?.() ?? new Response(JSON.stringify(upstreamReply));
     });
     const app = express();
     app.use(express.json());
-    app.use(relayRouter((_req, _res, next) => next()));
+    app.use(relayRouter(
+      (_req, _res, next) => next(),
+      (_req, _res, next) => next()
+    ));
     const server = app.listen(0);
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/relay`;
     close = () => server.close();
@@ -327,7 +331,9 @@ describe("POST /relay", () => {
     upstreamCalls.length = 0;
     signerWasm = ACCOUNT_WASM_HASH;
     upstreamReply = { success: true, data: { hash: "ab".repeat(32) } };
+    upstreamResponse = null;
     process.env.OZ_CHANNELS_API_KEY = "test-key";
+    process.env.PASSKEY_ENABLED = "1";
   });
 
   const post = async (body: unknown) => {
@@ -344,6 +350,17 @@ describe("POST /relay", () => {
     delete process.env.OZ_CHANNELS_API_KEY;
     const r = await post(payload);
     assert.equal(r.status, 503);
+    assert.equal(upstreamCalls.length, 0);
+  });
+
+  it("is off unless PASSKEY_ENABLED is exactly 1, even with an API key", async () => {
+    for (const value of [undefined, "", "0", "true", " 1"]) {
+      if (value === undefined) delete process.env.PASSKEY_ENABLED;
+      else process.env.PASSKEY_ENABLED = value;
+      const r = await post(payload);
+      assert.equal(r.status, 503, `PASSKEY_ENABLED=${value}`);
+      assert.equal(r.json.error, "Passkey wallets are not available.");
+    }
     assert.equal(upstreamCalls.length, 0);
   });
 
@@ -372,6 +389,50 @@ describe("POST /relay", () => {
     const r = await post({ func: deposit.func, auth: deposit.auth });
     assert.equal(r.status, 400);
     assert.equal(upstreamCalls.length, 0);
+  });
+
+  it("reports an unknown outcome when the reply is lost or unreadable", async () => {
+    const lost: (() => Response)[] = [
+      () => {
+        throw new DOMException("timed out", "TimeoutError");
+      },
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      () => new Response("<html>"),
+      () => new Response("<html>", { status: 502 }),
+      () => new Response(JSON.stringify({ success: false, error: "x" }), { status: 500 }),
+    ];
+    for (const [i, reply] of lost.entries()) {
+      upstreamCalls.length = 0;
+      upstreamResponse = reply;
+      const r = await post(payload);
+      assert.equal(upstreamCalls.length, 1);
+      assert.equal(r.status, 504, `case ${i}`);
+      assert.equal(r.json.outcome, "unknown");
+    }
+  });
+
+  it("keeps the id and hash of a transaction the relayer stopped waiting for", async () => {
+    const details = { id: "tx-1", hash: "cd".repeat(32) };
+    const reply = { success: false, error: "x", data: { code: "WAIT_TIMEOUT", details } };
+    upstreamResponse = () => new Response(JSON.stringify(reply), { status: 504 });
+    const r = await post(payload);
+    assert.equal(r.json.outcome, "unknown");
+    assert.deepEqual(r.json.data, { transactionId: "tx-1", hash: "cd".repeat(32) });
+  });
+
+  it("reports a clear refusal as final", async () => {
+    const refusals: [number, object][] = [
+      [503, { success: false, data: { code: "POOL_CAPACITY" } }],
+      [401, { message: "bad key" }],
+    ];
+    for (const [status, reply] of refusals) {
+      upstreamResponse = () => new Response(JSON.stringify(reply), { status });
+      const r = await post(payload);
+      assert.equal(r.status, 502);
+      assert.equal(r.json.outcome, undefined);
+    }
   });
 
   it("does not leak the upstream error", async () => {

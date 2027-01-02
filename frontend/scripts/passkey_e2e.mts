@@ -19,7 +19,10 @@ const puppeteer = here("puppeteer-core");
 const express = backend("express");
 const { relayRouter } = await import("../../backend/src/relay.js");
 
+process.env.PASSKEY_ENABLED = "1"; // this process's relay only
+
 const PORT = 3461;
+const TOKEN = "Bearer e2e"; // stands in for the Supabase session
 const ORIGIN = `http://localhost:${PORT}`;
 const AMOUNT = 10_000_000n; // 1 XLM
 const XLM = 1;
@@ -62,11 +65,17 @@ const bundle = await esbuild.build({
     "process.env": "{}",
     global: "globalThis",
   },
-  // smart-account-kit's wallet adapter imports a package we don't use.
+  // smart-account-kit's wallet adapter imports a package we don't use. The app's
+  // apiFetch needs a Supabase session, so a stand-in sends TOKEN instead.
   plugins: [{
     name: "stub",
     setup(b: any) {
       b.onResolve({ filter: /^@creit-tech\// }, () => ({ path: "x", namespace: "stub" }));
+      b.onResolve({ filter: /^\.\/api$/ }, () => ({ path: "api", namespace: "session" }));
+      b.onLoad({ filter: /.*/, namespace: "session" }, () => ({
+        contents: `export const apiFetch = (path, init) => fetch(path, { ...init,
+          headers: { "Content-Type": "application/json", Authorization: "${TOKEN}" } });`,
+      }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "module.exports={}" }));
     },
   }],
@@ -80,7 +89,11 @@ app.use((_q: unknown, res: any, next: () => void) => {
   res.json = (body: any) => (body?.data?.hash && console.log(`sponsored ${body.data.hash}`), json(body));
   next();
 });
-app.use(relayRouter((_q: unknown, _s: unknown, next: () => void) => next()));
+app.use(relayRouter(
+  (q: any, res: any, next: () => void) =>
+    q.header("authorization") === TOKEN ? next() : res.status(401).json({ error: "unauthorized" }),
+  (_q: unknown, _s: unknown, next: () => void) => next()
+));
 app.get("/", (_q: unknown, res: any) => res.send('<script src="/p.js"></script>'));
 app.get("/p.js", (_q: unknown, res: any) => res.type("js").send(bundle.outputFiles[0].text));
 const server = app.listen(PORT);
