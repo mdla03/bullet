@@ -392,9 +392,14 @@ test("an approval timeout closes the QR code, and a late approval is dropped", a
   const { lobstrConnect } = await import("./lobstr");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let approveLate = () => {};
-  getAddress = () => new Promise((resolve) => (approveLate = () => resolve(approve(other, "other"))));
+  let asked = () => {};
+  const waiting = new Promise<void>((r) => (asked = r));
+  getAddress = () => {
+    asked();
+    return new Promise((resolve) => (approveLate = () => resolve(approve(other, "other"))));
+  };
   const attempt = assert.rejects(lobstrConnect(), /LOBSTR didn't confirm the connection/);
-  await flush();
+  await waiting;
   t.mock.timers.tick(120_000);
   await attempt;
   assert.equal(modalCloses, 1);
