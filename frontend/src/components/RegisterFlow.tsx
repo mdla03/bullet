@@ -32,6 +32,7 @@ import {
   signatureToHex,
 } from "@/lib/register";
 import { ConnectWallet } from "@/components/ConnectWallet";
+import { PasskeyConnect } from "@/components/PasskeyConnect";
 import { useFreighterGate } from "@/components/FreighterGate";
 import { forgetLobstr } from "@/lib/lobstr";
 
@@ -564,6 +565,13 @@ export function RegisterFlow({
             </p>
           )}
           <ConnectWallet state={gate.state} busy={working === "connect"} onConnected={connectWallet} />
+          {!changing && (
+            <PasskeyConnect
+              userId={me?.userId ?? session.user.id}
+              userName={primaryHandle || "bullet"}
+              onLinked={refreshMe}
+            />
+          )}
           {changing ? (
             <button
               onClick={() => {
