@@ -103,7 +103,7 @@ export function ClaimView({ encoded }: { encoded: string }) {
     try {
       // 0. Freighter first, so its popup opens from the click rather than
       // after a 15-30 s proof, by which time the grant may have dropped.
-      await freighterEnsureAccess();
+      await freighterEnsureAccess(connectedAddress);
 
       // 1. Generate ZK proof locally (browser). Secret never leaves the tab.
       setProveDetail("Loading proving assets…");

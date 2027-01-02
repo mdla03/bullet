@@ -49,15 +49,23 @@ test("the connect screen offers LOBSTR only with the flag", async () => {
 
 test("disconnect shows only while LOBSTR is connected, and forgets it", async () => {
   const { LobstrDisconnect } = await import("../components/ConnectWallet");
+  let button: ReturnType<typeof LobstrDisconnect> = null;
+  const render = () => {
+    renderToStaticMarkup(React.createElement(() => (button = LobstrDisconnect())));
+    return button;
+  };
   setFlag("1");
   storage.clear();
-  assert.equal(LobstrDisconnect(), null);
+  assert.equal(render(), null);
   storage.set(KEY, "GLOBSTR");
   setFlag();
-  assert.equal(LobstrDisconnect(), null);
+  assert.equal(render(), null);
   setFlag("1");
-  LobstrDisconnect()!.props.onClick();
+  const click = render()!.props.onClick();
   assert.equal(storage.get(KEY), undefined);
+  // The disconnect request goes out first.
+  assert.equal(reloads, 0);
+  await click;
   assert.equal(reloads, 1);
 });
 
@@ -81,6 +89,8 @@ test("the CSP allows the wallet picker's hosts only with the flag", async () => 
   assert.equal(on.get("font-src"), "font-src 'self' data: https://fonts.reown.com");
   assert.equal(on.get("frame-src"), "frame-src 'self' https://verify.walletconnect.org");
   assert.match(on.get("connect-src")!, / https:\/\/api\.web3modal\.org https:\/\/verify\.walletconnect\.org/);
+  // Its events carry page URLs, and a claim link's URL holds the claim secret.
+  assert.doesNotMatch([...on.values()].join("; "), /pulse|\*/);
   for (const directive of ["default-src", "script-src", "style-src", "img-src"])
     assert.equal(on.get(directive), off.get(directive));
 });

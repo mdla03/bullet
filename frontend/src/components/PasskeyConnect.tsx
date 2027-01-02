@@ -14,10 +14,12 @@ export function PasskeyConnect({
   userId,
   userName,
   onLinked,
+  onPending,
 }: {
   userId: string;
   userName: string;
   onLinked: () => unknown;
+  onPending: (pending: boolean) => void;
 }) {
   const [pending, setPending] = useState<"" | "create" | "existing">("");
   const [error, setError] = useState("");
@@ -26,6 +28,7 @@ export function PasskeyConnect({
   async function run(mode: "create" | "existing") {
     setError("");
     setPending(mode);
+    onPending(true);
     try {
       const { linkPasskeyWallet } = await import("@/lib/passkey_link");
       await linkPasskeyWallet({ mode, userId, userName }, apiFetch);
@@ -34,6 +37,7 @@ export function PasskeyConnect({
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setPending("");
+      onPending(false);
     }
   }
 

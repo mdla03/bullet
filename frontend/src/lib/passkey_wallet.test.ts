@@ -1,9 +1,12 @@
 // Run: node --import tsx/esm --test src/lib/passkey_wallet.test.ts
-import { describe, it, before, mock } from "node:test";
+import { describe, it, before, mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { Contract, xdr } from "@stellar/stellar-sdk";
 import {
+  ACCOUNT_WASM_HASH,
   PasskeyError,
+  WEBAUTHN_VERIFIER,
   connectPasskeyWallet,
   createPasskeyWallet,
   passkeyConfig,
@@ -137,16 +140,125 @@ describe("relaySend", () => {
 });
 
 describe("connectPasskeyWallet", () => {
-  it("returns the connected account", async () => {
-    const kit = { connectWallet: async () => wallet } as never;
-    assert.deepEqual(await connectPasskeyWallet(kit), wallet);
+  // A real testnet account, deployed in d4ad4961a295 (week3-validation.md).
+  const deployed = {
+    credentialId: "bK8lPQ1Inl19yYQYnzOZP5M17BsdVzrZhjyjEBWhR58",
+    contractId: "CBOGHKPFF3LAIUR3TLIOWKGGZNX5TPLORFBLDY5C62MWUJRS2SX3J5DJ",
+  };
+  const RPC = "https://rpc.example/";
+
+  const instanceKey = (contractId: string) => new Contract(contractId).getFootprint();
+  const instanceEntry = (contractId: string) => ({
+    key: instanceKey(contractId).toXDR("base64"),
+    lastModifiedLedgerSeq: 1,
+    xdr: xdr.LedgerEntryData.contractData(
+      new xdr.ContractDataEntry({
+        ext: new xdr.ExtensionPoint(0),
+        contract: new Contract(contractId).address().toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: xdr.ContractDataDurability.persistent(),
+        val: xdr.ScVal.scvContractInstance(
+          new xdr.ScContractInstance({
+            executable: xdr.ContractExecutable.contractExecutableWasm(
+              Buffer.from(ACCOUNT_WASM_HASH, "hex")
+            ),
+            storage: null,
+          })
+        ),
+      })
+    ).toXDR("base64"),
   });
 
-  it("reports no account and a rejected prompt", async () => {
-    const none = { connectWallet: async () => null } as never;
-    await assert.rejects(connectPasskeyWallet(none), code("not-found"));
-    const rejected = { connectWallet: async () => Promise.reject(rejectedPrompt()) } as never;
-    await assert.rejects(connectPasskeyWallet(rejected), code("cancelled"));
+  /** The real kit on a device where `picked` is the passkey the user chooses.
+   * Only the RPC host answers; any other request fails, as under our CSP. */
+  async function device(t: TestContext, picked: () => Promise<{ id: string }>, rpcDown?: () => Response) {
+    const { MemoryStorage, SmartAccountKit } = await import("smart-account-kit");
+    const hosts: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      hosts.push(new URL(request.url).host);
+      if (!request.url.startsWith(RPC)) throw new TypeError("blocked by CSP");
+      if (rpcDown) return rpcDown();
+      const { params } = (await request.json()) as { params: { keys: string[] } };
+      const found = [instanceEntry(deployed.contractId)].filter((e) => params.keys.includes(e.key));
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { entries: found, latestLedger: 9 } });
+    });
+    const startAuthentication = t.mock.fn(picked);
+    const storage = new MemoryStorage();
+    const kit = new SmartAccountKit({
+      ...passkeyConfig(),
+      rpcUrl: RPC,
+      storage,
+      webAuthn: { startAuthentication, startRegistration: undefined } as never,
+    });
+    // kit.connectWallet reads this before it asks the indexer.
+    t.mock.method(kit.rpc, "getLatestLedger", async () => ({ sequence: 9 }));
+    return { kit, storage, hosts, prompts: () => startAuthentication.mock.callCount() };
+  }
+
+  it("finds the account on a new device with one prompt and only our RPC", async (t) => {
+    const d = await device(t, async () => ({ id: deployed.credentialId }));
+    assert.deepEqual(await connectPasskeyWallet(d.kit), deployed);
+    assert.equal(d.prompts(), 1);
+    assert.deepEqual(d.hosts, ["rpc.example"]);
+  });
+
+  it("uses the passkey the user picks, not the stored session", async (t) => {
+    const d = await device(t, async () => ({ id: deployed.credentialId }));
+    await d.storage.saveSession({
+      contractId: WEBAUTHN_VERIFIER,
+      credentialId: "b3RoZXI",
+      connectedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
+    assert.deepEqual(await connectPasskeyWallet(d.kit), deployed);
+    assert.equal(d.prompts(), 1);
+  });
+
+  it("still connects when the stored session is for the same passkey", async (t) => {
+    const d = await device(t, async () => ({ id: deployed.credentialId }));
+    await d.storage.saveSession({
+      ...deployed,
+      connectedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
+    assert.deepEqual(await connectPasskeyWallet(d.kit), deployed);
+  });
+
+  it("says no account exists when the chain has none for the passkey", async (t) => {
+    const d = await device(t, async () => ({ id: "b3RoZXI" }));
+    await assert.rejects(connectPasskeyWallet(d.kit), (err: unknown) => {
+      code("not-found")(err);
+      return /^No Bullet smart account exists for this passkey\./.test((err as Error).message);
+    });
+    assert.deepEqual(d.hosts, ["rpc.example"]);
+  });
+
+  it("never says not found when the RPC fails", async (t) => {
+    const failures = [
+      () => { throw new TypeError("Failed to fetch"); },
+      () => new Response("down", { status: 503 }),
+      () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "internal" } }),
+      () => new Response("<html>"),
+    ];
+    for (const failure of failures) {
+      const d = await device(t, async () => ({ id: deployed.credentialId }), failure);
+      await assert.rejects(connectPasskeyWallet(d.kit), (err: unknown) => {
+        code("failed")(err);
+        return /do not create another one/.test((err as Error).message);
+      });
+      assert.deepEqual(d.hosts, ["rpc.example"]);
+      t.mock.restoreAll();
+    }
+  });
+
+  it("reports a rejected prompt as cancelled, before any request", async (t) => {
+    const d = await device(t, async () => Promise.reject(rejectedPrompt()));
+    await assert.rejects(connectPasskeyWallet(d.kit), (err: unknown) => {
+      code("cancelled")(err);
+      return (err as Error).message === "The passkey prompt was closed. Try again.";
+    });
+    assert.deepEqual(d.hosts, []);
   });
 });
 

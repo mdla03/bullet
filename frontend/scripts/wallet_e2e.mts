@@ -208,7 +208,7 @@ async function run(path: string) {
     proof = await proveBrowser(secret, recipientDigest, AMOUNT.toString(), String(XLM));
   }
 
-  await freighter.freighterEnsureAccess();
+  await freighter.freighterEnsureAccess(address);
   const claimTx = await claimNote(
     address,
     proof.proof_a,
