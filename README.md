@@ -55,6 +55,19 @@ pnpm build:circuits     # circom -> r1cs -> Groth16 setup -> vk -> fixture
 
 Requirements: Node 20+, pnpm 9. Rust + Soroban toolchain for contracts.
 
+### Testnet end-to-end runs
+
+Manual, not part of `pnpm test`: they depend on the live backend and friendbot.
+Set `frontend/.env.local` with `NEXT_PUBLIC_RESOLVER_URL` pointing at a deployed
+backend, then run `pnpm --filter @bullet/frontend e2e`. It runs a pool deposit,
+private send and withdrawal, then a payout round of 10, and checks the round's
+CSV against Horizon. To check a CSV exported from `/round`, run this in
+`frontend/`:
+
+```sh
+npx tsx --env-file=.env.local scripts/verify_round_csv.mts payout-round.csv <sender address>
+```
+
 ## Deployment
 
 ### Testnet

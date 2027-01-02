@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "e2e": "tsx --env-file=.env.local scripts/pool_e2e.mts && tsx --env-file=.env.local scripts/round_e2e.mts",
     "test": "tsx --experimental-test-module-mocks --test src/lib/trustline.test.ts src/lib/walletconnect.test.ts src/lib/unlock_cache.test.ts src/lib/freighter.test.ts src/lib/telegram-widget.test.ts src/lib/dashboard_filters.test.ts src/lib/dashboard_metrics.test.ts src/lib/pool_note.test.ts src/lib/pool_wallet.test.ts src/lib/pool_recover.test.ts src/lib/pool_send.test.ts src/lib/pool_withdraw.test.ts src/lib/pool_fund.test.ts src/lib/pool_reconcile.test.ts src/lib/tx_submit.test.ts src/lib/payout_round.test.ts src/lib/round_payment.test.ts src/lib/round_store.test.ts src/lib/lobstr.test.ts src/lib/lobstr_session.test.ts"
   },
   "dependencies": {

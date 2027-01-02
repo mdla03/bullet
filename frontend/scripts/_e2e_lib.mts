@@ -38,6 +38,19 @@ export async function retry<T>(
   throw last;
 }
 
+export const HORIZON_URL = "https://horizon-testnet.stellar.org";
+
+/** Records under a transaction on Horizon. Horizon lags RPC, so a 404 is
+ *  retried; anything else that is not a 200 throws, so "no records" is never
+ *  just a failed request. */
+export async function horizonRecords(hash: string, kind: "effects" | "operations"): Promise<any[]> {
+  return retry(`horizon ${kind}`, async () => {
+    const res = await fetch(`${HORIZON_URL}/transactions/${hash}/${kind}?limit=200`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${hash}`);
+    return ((await res.json()) as { _embedded: { records: any[] } })._embedded.records;
+  });
+}
+
 export function keypairFromEnv(name: string): StellarSdk.Keypair {
   const secret = process.env[name];
   if (!secret) throw new Error(`${name} is required`);

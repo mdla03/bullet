@@ -25,7 +25,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { localSigner } = await import("./_e2e_lib.mjs");
+const { localSigner, horizonRecords } = await import("./_e2e_lib.mjs");
 const { poolFund } = await import("../src/lib/pool_fund");
 const { poolSend } = await import("../src/lib/pool_send");
 const { depositExistingNote, transferNote, withdrawNote } = await import("../src/lib/pool_ops");
@@ -93,6 +93,10 @@ const sent = await poolSend(
 );
 console.log(`send     ${sent.txHash}`);
 assert.equal(sent.delivered, true, "note delivered to the recipient");
+// The hidden amount: the transfer moves nothing Horizon can see. The deposit is
+// the control, so an empty list cannot come from asking the wrong way.
+assert.notEqual((await horizonRecords(funded.txHash, "effects")).length, 0, "deposit has effects");
+assert.deepEqual(await horizonRecords(sent.txHash, "effects"), [], "in-pool transfer has no Horizon effects");
 
 const received = (await (async () => {
   for (const p of registry.get(b.pub) ?? []) await waitIndexed(noteCommitment({ ...p, value: BigInt(p.amount), tokenId: p.tokenId ?? 0 }));
