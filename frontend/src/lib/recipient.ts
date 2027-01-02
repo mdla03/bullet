@@ -7,9 +7,14 @@ import { xdr, StrKey } from "@stellar/stellar-base";
  * matters (it's why the 40-byte raw form gave a different digest and rejected
  * every proof). */
 export async function computeRecipientDigest(stellarAddress: string): Promise<bigint> {
-  const raw = StrKey.decodeEd25519PublicKey(stellarAddress);
-  const acctId = xdr.PublicKey.publicKeyTypeEd25519(raw);
-  const scAddr = xdr.ScAddress.scAddressTypeAccount(acctId);
+  // G (account) or C (smart account). Anything else throws.
+  const scAddr = StrKey.isValidContract(stellarAddress)
+    ? xdr.ScAddress.scAddressTypeContract(
+        StrKey.decodeContract(stellarAddress) as unknown as xdr.Hash
+      )
+    : xdr.ScAddress.scAddressTypeAccount(
+        xdr.PublicKey.publicKeyTypeEd25519(StrKey.decodeEd25519PublicKey(stellarAddress))
+      );
   const scVal = xdr.ScVal.scvAddress(scAddr);
   const xdrBytes = scVal.toXDR();
 
