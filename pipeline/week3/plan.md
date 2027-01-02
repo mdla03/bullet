@@ -20,7 +20,8 @@ Built: C1 to C4, C9, D3.3, D3.4, D3.6, P1 to P7. Bugs listed under D3 are left
 for the fix pass after testing, except where D3.3 and D3.4 needed them (1, 3, 4,
 5, 8). Open: C5 to C8, D3.1, D3.2, D3.5, D3.7, D3.8, P8.
 
-P3 has only run against a stubbed relayer. P6 shows on `/register` only, behind
+P3 has run against the live Channels testnet relayer. A passkey-signed deposit
+is on testnet, see `week3-validation.md`. P6 shows on `/register` only, behind
 `NEXT_PUBLIC_PASSKEY_ENABLED`.
 
 ## Size

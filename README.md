@@ -68,6 +68,9 @@ CSV against Horizon. To check a CSV exported from `/round`, run this in
 npx tsx --env-file=.env.local scripts/verify_round_csv.mts payout-round.csv <sender address>
 ```
 
+`frontend/scripts/passkey_e2e.mts` needs `OZ_CHANNELS_API_KEY` and a headless Chrome
+in `CHROME`. Results of the last run are in `week3-validation.md`.
+
 ## Deployment
 
 ### Testnet
