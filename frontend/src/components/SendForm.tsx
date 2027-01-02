@@ -56,7 +56,7 @@ type Step =
 
 const SEND_STEPS: { key: Step; label: string }[] = [
   { key: "computing", label: "Creating the one-time commitment" },
-  { key: "signing", label: "Sign in Freighter" },
+  { key: "signing", label: "Sign in your wallet" },
   { key: "submitting", label: "Submitting to Stellar" },
 ];
 

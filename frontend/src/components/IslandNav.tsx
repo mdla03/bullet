@@ -111,6 +111,7 @@ export default function IslandNav() {
   async function signOut() {
     const { clearUnlock } = await import("@/lib/unlock_cache");
     clearUnlock();
+    (await import("@/lib/lobstr")).forgetLobstr();
     await createClient().auth.signOut();
     setMenuOpen(false);
     router.replace("/");

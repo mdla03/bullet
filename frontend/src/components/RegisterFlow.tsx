@@ -31,6 +31,8 @@ import {
   deriveBulletPubKey,
   signatureToHex,
 } from "@/lib/register";
+import { ConnectLobstrButton } from "@/components/FreighterGate";
+import { forgetLobstr } from "@/lib/lobstr";
 
 // Sign-in buttons: every enabled handle type proven via Supabase OAuth, that
 // also has an icon configured. A type with no icon in OAUTH_ICON is skipped
@@ -273,6 +275,7 @@ export function RegisterFlow({
   async function signOut() {
     const { clearUnlock } = await import("@/lib/unlock_cache");
     clearUnlock();
+    forgetLobstr();
     await supabase.auth.signOut();
     setMe(null);
     setAddress("");
@@ -559,7 +562,10 @@ export function RegisterFlow({
             </p>
           )}
           <button
-            onClick={connectWallet}
+            onClick={() => {
+              forgetLobstr();
+              connectWallet();
+            }}
             disabled={working === "connect"}
             className="flex w-full items-center justify-center gap-2 rounded-full bg-ink px-5 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
           >
@@ -570,6 +576,7 @@ export function RegisterFlow({
             )}
             Connect Freighter
           </button>
+          <ConnectLobstrButton onConnected={connectWallet} />
           {changing ? (
             <button
               onClick={() => {
@@ -596,7 +603,7 @@ export function RegisterFlow({
         <div className="space-y-4">
           <h2 className="text-xl font-bold tracking-tight">Confirm this wallet</h2>
           <p className="text-sm text-graphite">
-            Freighter will ask you to sign twice: once to derive your Bullet
+            Your wallet will ask you to sign twice: once to derive your Bullet
             keys, once to prove ownership.
           </p>
           <div className="flex items-center gap-3 rounded-xl border border-fog px-4 py-3">
@@ -673,7 +680,7 @@ export function RegisterFlow({
                 <LoaderIcon className="h-5 w-5 animate-spin" />
               )}
               {working === "link"
-                ? "Waiting for Freighter…"
+                ? "Waiting for your wallet…"
                 : changing
                   ? "Sign and switch wallet"
                   : "Sign and link wallet"}

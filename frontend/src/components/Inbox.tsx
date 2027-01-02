@@ -66,7 +66,7 @@ type ClaimStatus =
 
 const CLAIM_LABELS: Record<string, string> = {
   proving: "Generating proof…",
-  signing: "Sign in Freighter…",
+  signing: "Sign in your wallet…",
   submitting: "Submitting…",
 };
 
@@ -581,7 +581,7 @@ export function Inbox() {
           state={gate.state}
           heading="Unlock inbox"
           label={gate.state === "needs-connect" ? "Connect and unlock" : "Unlock with Freighter"}
-          busyLabel="Waiting for Freighter…"
+          busyLabel="Waiting for your wallet…"
           onClick={unlock}
           busy={unlocking}
         />

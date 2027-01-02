@@ -1,5 +1,6 @@
-// One wallet interface for both Freighter builds. Every caller uses these
-// functions and never picks a transport itself.
+// One wallet interface for both Freighter builds and LOBSTR. Every caller uses
+// these functions and never picks a transport itself. LOBSTR (lib/lobstr.ts) is
+// used while the user has it connected; the freighter* names predate it.
 //
 // @stellar/freighter-api only speaks to the browser extension: it posts a
 // FREIGHTER_EXTERNAL_MSG_REQUEST on window and waits for the content script to
@@ -7,6 +8,8 @@
 // replies and every call hangs until the timeout below. All the mobile app
 // injects is a marker object, so detect it and route to WalletConnect
 // (lib/walletconnect.ts) instead.
+
+import { lobstrAddress } from "./lobstr";
 
 const TIMEOUT_MS = 15_000;
 
@@ -47,6 +50,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 export async function freighterRequestAccess(): Promise<{ address: string }> {
+  if (lobstrAddress()) {
+    const { lobstrConnect } = await import("./lobstr");
+    return { address: await lobstrConnect() };
+  }
   if (isFreighterMobileBrowser()) {
     const { wcConnect } = await import("@/lib/walletconnect");
     return { address: await wcConnect() };
@@ -64,6 +71,7 @@ export type FreighterAccess = "ready" | "needs-connect" | "not-installed";
  * runs once the extension has answered. The mobile in-app browser has no
  * grant to check (WalletConnect pairs on connect), so it is always ready. */
 export async function freighterAccessState(): Promise<FreighterAccess> {
+  if (lobstrAddress()) return "ready";
   if (isFreighterMobileBrowser()) return "ready";
   try {
     const { isConnected, isAllowed } = await import("@stellar/freighter-api");
@@ -78,12 +86,19 @@ export async function freighterAccessState(): Promise<FreighterAccess> {
 /** Opens the connect popup if the grant is gone. Call before anything slow so
  * the popup comes from the user's click, and again right before signing. */
 export async function freighterEnsureAccess(): Promise<void> {
+  // A dead LOBSTR session reconnects here, before any slow work.
+  if (lobstrAddress()) {
+    await freighterRequestAccess();
+    return;
+  }
   if ((await freighterAccessState()) !== "ready") await freighterRequestAccess();
 }
 
 /** Returns the address ONLY if this site is already whitelisted in Freighter.
  * Does not trigger the connect popup. Returns null on any error. */
 export async function freighterGetAddressIfAllowed(): Promise<string | null> {
+  const lobstr = lobstrAddress();
+  if (lobstr) return lobstr;
   if (isFreighterMobileBrowser()) return null;
   try {
     const { getAddress } = await import("@stellar/freighter-api");
@@ -99,6 +114,10 @@ export async function freighterSignTransaction(
   xdr: string,
   networkPassphrase: string
 ): Promise<string> {
+  if (lobstrAddress()) {
+    const { lobstrSignTransaction } = await import("./lobstr");
+    return lobstrSignTransaction(xdr, networkPassphrase);
+  }
   await freighterEnsureAccess();
   if (isFreighterMobileBrowser()) {
     const { wcSignTransaction } = await import("@/lib/walletconnect");
@@ -118,6 +137,10 @@ export async function freighterSignMessage(
   message: string,
   address: string
 ): Promise<string | Buffer> {
+  if (lobstrAddress()) {
+    const { lobstrSignMessage } = await import("./lobstr");
+    return lobstrSignMessage(message);
+  }
   await freighterEnsureAccess();
   if (isFreighterMobileBrowser()) {
     const { wcSignMessage } = await import("@/lib/walletconnect");

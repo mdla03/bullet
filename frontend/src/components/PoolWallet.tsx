@@ -193,7 +193,7 @@ export default function PoolWallet() {
         state={gate.state}
         heading="Open your private balance"
         label={gate.state === "needs-connect" ? "Connect and open" : "Open with Freighter"}
-        busyLabel="Waiting for Freighter…"
+        busyLabel="Waiting for your wallet…"
         onClick={unlock}
         busy={false}
       />

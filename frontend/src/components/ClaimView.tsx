@@ -13,6 +13,7 @@ import { AlertCircleIcon, ChevronDownIcon, InboxIcon } from "@/components/icons"
 import { ErrorDetails } from "@/components/ErrorDetails";
 import {
   ConnectFreighterButton,
+  ConnectLobstrButton,
   FreighterLostAccess,
   InstallFreighterLink,
   isFreighterAccessLost,
@@ -36,7 +37,7 @@ type Step =
 
 const STEP_LABELS: Partial<Record<Step, string>> = {
   proving: "Generating proof…",
-  signing: "Waiting for Freighter…",
+  signing: "Waiting for your wallet…",
   submitting: "Submitting…",
 };
 
@@ -297,6 +298,7 @@ export function ClaimView({ encoded }: { encoded: string }) {
         ) : (
           <ConnectFreighterButton onClick={handleConnect} busy={step === "connecting"} />
         ))}
+      {(step === "ready" || step === "error") && <ConnectLobstrButton onConnected={handleConnect} />}
 
       {/* Claim button — after wallet verified */}
       {step === "matched" && (
