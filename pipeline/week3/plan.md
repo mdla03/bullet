@@ -14,6 +14,15 @@ testnet. Paths under `frontend/src` unless noted.
 - Carried from week 2: a hidden-amount transaction for a GitHub handle, and a
   recorded testnet payout round.
 
+## Status (2027-01-02)
+
+Built: C1 to C4, C9, D3.3, D3.4, D3.6, P1 to P7. Bugs listed under D3 are left
+for the fix pass after testing, except where D3.3 and D3.4 needed them (1, 3, 4,
+5, 8). Open: C5 to C8, D3.1, D3.2, D3.5, D3.7, D3.8, P8.
+
+P3 has only run against a stubbed relayer. P6 shows on `/register` only, behind
+`NEXT_PUBLIC_PASSKEY_ENABLED`.
+
 ## Size
 
 Estimate: 76 to 78 h, or 84 to 90 h if LOBSTR needs a signing fallback. The SOW
@@ -47,13 +56,13 @@ budgets 54 h for week 3. If time runs short, the order to protect is D1/D2
 
 Scripts are under `frontend/`.
 
-- [ ] C1. Install, copy `.env.local`, point `NEXT_PUBLIC_RESOLVER_URL` at the
+- [x] C1. Install, copy `.env.local`, point `NEXT_PUBLIC_RESOLVER_URL` at the
   deployed backend. Verify: tests and typecheck pass. (0.5 h)
-- [ ] C2. Run `scripts/pool_e2e.mts`. Add an assertion that the in-pool transfer
+- [x] C2. Run `scripts/pool_e2e.mts`. Add an assertion that the in-pool transfer
   has no Horizon effects. Verify: `pool e2e OK`. (2 h)
-- [ ] C3. New `scripts/round_e2e.mts`: 10 payees through `sendRound`, reject one
+- [x] C3. New `scripts/round_e2e.mts`: 10 payees through `sendRound`, reject one
   once, retry only that one. Verify: 10 sent, other hashes unchanged. (5 h)
-- [ ] C4. New `scripts/verify_round_csv.mts`. Verify: every row's hash, sender,
+- [x] C4. New `scripts/verify_round_csv.mts`. Verify: every row's hash, sender,
   asset and amount match Horizon. (2 h)
 - [ ] C5. Owner: handles resolve to a Bullet key. (1 h)
 - [ ] C6. Owner: private send and withdrawal for GitHub, Discord and Telegram,
@@ -62,7 +71,7 @@ Scripts are under `frontend/`.
   export CSV, record. Verify: C4 passes on the CSV. (1.5 h)
 - [ ] C8. Write `d1-d2-validation.md` with hashes, CSV and limits. Redact the
   `claim_link` column, it holds claim secrets. (2 h)
-- [ ] C9. Add an `e2e` script to `frontend/package.json` and a README line. Keep
+- [x] C9. Add an `e2e` script to `frontend/package.json` and a README line. Keep
   it manual, it depends on the live backend. (1.5 h)
 
 Limits: invites are capped at 5 per 10 minutes. Scripts cannot cover Freighter
@@ -104,22 +113,22 @@ Tasks:
 
 No contract or circuit change is needed.
 
-- [ ] P1. Spike: pin `smart-account-kit@0.10.0` (0.11 needs stellar-sdk 17),
+- [x] P1. Spike: pin `smart-account-kit@0.10.0` (0.11 needs stellar-sdk 17),
   create a passkey, deploy an account. Verify on-chain the account wasm hash and
   WebAuthn verifier address taken from the kit's docs. (3 h)
-- [ ] P2. `lib/passkey_wallet.ts`: config, create, connect, errors. Verify: unit
+- [x] P2. `lib/passkey_wallet.ts`: config, create, connect, errors. Verify: unit
   tests including a rejected prompt. (4 h)
-- [ ] P3. `backend/src/relay.ts`: server-side proxy to OZ Channels, Bullet calls
+- [x] P3. `backend/src/relay.ts`: server-side proxy to OZ Channels, Bullet calls
   and account deployment only. Verify: a foreign contract call is rejected.
   Week 4 adds quotas and validation here. (3 h)
-- [ ] P4. `lib/passkey_keys.ts`: derive Bullet keys from the WebAuthn PRF
+- [x] P4. `lib/passkey_keys.ts`: derive Bullet keys from the WebAuthn PRF
   extension. Passkey signatures differ each time, so the current method cannot
   be used. Verify: same key after reload. (4 h)
-- [ ] P5. `backend/src/verify.ts`, `resolver.ts`: link contract (`C...`)
+- [x] P5. `backend/src/verify.ts`, `resolver.ts`: link contract (`C...`)
   addresses with a WebAuthn assertion. Verify: wrong key, wrong user and extra
   signer each fail. (6 h)
-- [ ] P6. Passkey option in `RegisterFlow.tsx` and the connect screen. (5 h)
-- [ ] P7. `C...` address handling in `lib/recipient.ts`, `lib/trustline.ts`,
+- [x] P6. Passkey option in `RegisterFlow.tsx` and the connect screen. (5 h)
+- [x] P7. `C...` address handling in `lib/recipient.ts`, `lib/trustline.ts`,
   `lib/balance.ts`. (3 h)
 - [ ] P8. Testnet run: register, link, sign. Add tests to the list in
   `frontend/package.json`. (4 h)
