@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { freighterAccessState, freighterRequestAccess } from "@/lib/freighter";
+import { DISCONNECTED } from "@/lib/lobstr";
 import { LoaderIcon, WalletIcon } from "@/components/icons";
 import { ConnectWallet, WALLET_EVENT } from "@/components/ConnectWallet";
 
@@ -68,14 +69,16 @@ export function FreighterLostAccess({ onRetry }: { onRetry: () => void }) {
     <div className="space-y-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
       <p>Your wallet lost access to this site.</p>
       {error && <p>{error}</p>}
-      <button
-        onClick={reconnect}
-        disabled={busy}
-        className="flex items-center gap-2 rounded-full bg-ink px-4 py-1.5 text-sm font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
-      >
-        {busy ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <WalletIcon className="h-4 w-4" />}
-        {busy ? "Connecting…" : "Reconnect wallet"}
-      </button>
+      {error !== DISCONNECTED && (
+        <button
+          onClick={reconnect}
+          disabled={busy}
+          className="flex items-center gap-2 rounded-full bg-ink px-4 py-1.5 text-sm font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
+        >
+          {busy ? <LoaderIcon className="h-4 w-4 animate-spin" /> : <WalletIcon className="h-4 w-4" />}
+          {busy ? "Connecting…" : "Reconnect wallet"}
+        </button>
+      )}
     </div>
   );
 }

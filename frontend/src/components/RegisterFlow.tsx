@@ -35,7 +35,7 @@ import {
 import { ConnectWallet } from "@/components/ConnectWallet";
 import { PasskeyConnect } from "@/components/PasskeyConnect";
 import { useFreighterGate } from "@/components/FreighterGate";
-import { forgetLobstr } from "@/lib/lobstr";
+import { lobstrDisconnect } from "@/lib/lobstr";
 
 // Sign-in buttons: every enabled handle type proven via Supabase OAuth, that
 // also has an icon configured. A type with no icon in OAUTH_ICON is skipped
@@ -114,6 +114,7 @@ export function RegisterFlow({
   const [working, setWorking] = useState<
     "" | "oauth" | "email" | "connect" | "link"
   >("");
+  const [passkeyPending, setPasskeyPending] = useState(false);
   const [email, setEmail] = useState("");
   const [emailSent, setEmailSent] = useState(false);
   const [sentAt, setSentAt] = useState(0);
@@ -279,8 +280,8 @@ export function RegisterFlow({
   async function signOut() {
     const { clearUnlock } = await import("@/lib/unlock_cache");
     clearUnlock();
-    forgetLobstr();
-    await supabase.auth.signOut();
+    // The page load below would cut off LOBSTR's disconnect request.
+    await Promise.all([lobstrDisconnect(), supabase.auth.signOut()]);
     setMe(null);
     setAddress("");
     // Bounce to home so every page's local state clears on remount.
@@ -565,12 +566,17 @@ export function RegisterFlow({
               <span className="font-medium text-ink">{primaryHandle || "you"}</span>.
             </p>
           )}
-          <ConnectWallet state={gate.state} busy={working === "connect"} onConnected={connectWallet} />
+          <ConnectWallet
+            state={gate.state}
+            busy={working === "connect" || passkeyPending}
+            onConnected={connectWallet}
+          />
           {me && offerPasskey(me, changing) && (
             <PasskeyConnect
               userId={me.userId}
               userName={primaryHandle || "bullet"}
               onLinked={refreshMe}
+              onPending={setPasskeyPending}
             />
           )}
           {changing ? (

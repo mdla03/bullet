@@ -9,7 +9,7 @@
 // injects is a marker object, so detect it and route to WalletConnect
 // (lib/walletconnect.ts) instead.
 
-import { isWalletMessage, lobstrAddress, walletError } from "./lobstr";
+import { isWalletMessage, lobstrAddress, usesLobstr, walletError } from "./lobstr";
 
 const TIMEOUT_MS = 15_000;
 const PASSPHRASE =
@@ -65,9 +65,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 export async function freighterRequestAccess(): Promise<{ address: string }> {
-  if (lobstrAddress()) {
-    const { lobstrConnect } = await import("./lobstr");
-    return { address: await lobstrConnect() };
+  // Even if another tab disconnected it: a retry must not pay from Freighter.
+  if (usesLobstr()) {
+    const { lobstrReconnect } = await import("./lobstr");
+    return { address: await lobstrReconnect() };
   }
   if (isFreighterMobileBrowser()) {
     const { wcConnect } = await import("@/lib/walletconnect");
@@ -100,10 +101,17 @@ export async function freighterAccessState(): Promise<FreighterAccess> {
 }
 
 /** Opens the connect popup if the grant is gone. Call before anything slow so
- * the popup comes from the user's click, and again right before signing. */
-export async function freighterEnsureAccess(): Promise<void> {
+ * the popup comes from the user's click, and again right before signing.
+ * `address` is the account the flow is for, null if unknown. Only LOBSTR
+ * checks it. */
+export async function freighterEnsureAccess(address: string | null): Promise<void> {
   // A dead LOBSTR session reconnects here, before any slow work.
-  if (lobstrAddress() || (await freighterAccessState()) !== "ready") {
+  if (usesLobstr()) {
+    const { lobstrReconnect } = await import("./lobstr");
+    await lobstrReconnect(address ?? undefined);
+    return;
+  }
+  if ((await freighterAccessState()) !== "ready") {
     await freighterRequestAccess();
     return;
   }
@@ -130,11 +138,11 @@ export async function freighterSignTransaction(
   xdr: string,
   networkPassphrase: string
 ): Promise<string> {
-  if (lobstrAddress()) {
+  if (usesLobstr()) {
     const { lobstrSignTransaction } = await import("./lobstr");
     return lobstrSignTransaction(xdr, networkPassphrase);
   }
-  await freighterEnsureAccess();
+  await freighterEnsureAccess(null);
   if (isFreighterMobileBrowser()) {
     const { wcSignTransaction } = await import("@/lib/walletconnect");
     return wcSignTransaction(xdr, networkPassphrase).catch(mobileFail);
@@ -153,11 +161,11 @@ export async function freighterSignMessage(
   message: string,
   address: string
 ): Promise<string | Buffer> {
-  if (lobstrAddress()) {
+  if (usesLobstr()) {
     const { lobstrSignMessage } = await import("./lobstr");
-    return lobstrSignMessage(message);
+    return lobstrSignMessage(message, address);
   }
-  await freighterEnsureAccess();
+  await freighterEnsureAccess(null);
   if (isFreighterMobileBrowser()) {
     const { wcSignMessage } = await import("@/lib/walletconnect");
     return wcSignMessage(message, address).catch(mobileFail);

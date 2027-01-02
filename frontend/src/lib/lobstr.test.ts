@@ -15,11 +15,11 @@ Object.assign(globalThis, {
 
 test("a stored LOBSTR address is used instead of the extension", async () => {
   const freighter = await import("./freighter");
-  const { forgetLobstr, lobstrAddress } = await import("./lobstr");
+  const { lobstrAddress } = await import("./lobstr");
   storage.set("bullet:lobstr-address", "GLOBSTR");
   assert.equal(await freighter.freighterGetAddressIfAllowed(), "GLOBSTR");
   assert.equal(await freighter.freighterAccessState(), "ready");
-  forgetLobstr();
+  storage.clear();
   assert.equal(lobstrAddress(), null);
   assert.equal(await freighter.freighterGetAddressIfAllowed(), null);
 });

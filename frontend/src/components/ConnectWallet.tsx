@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ExternalLinkIcon, LoaderIcon, LogOutIcon, WalletIcon } from "@/components/icons";
 import { freighterRequestAccess } from "@/lib/freighter";
-import { forgetLobstr, lobstrAddress, lobstrConnect, lobstrEnabled } from "@/lib/lobstr";
+import { lobstrAddress, lobstrConnect, lobstrDisconnect, lobstrEnabled } from "@/lib/lobstr";
 import type { FreighterGateState } from "@/components/FreighterGate";
 
 /** Fired after a connect attempt, so open gates re-check. */
@@ -18,7 +18,7 @@ const WALLETS = [
     id: "freighter",
     name: "Freighter",
     connect: async () => {
-      forgetLobstr();
+      void lobstrDisconnect();
       await freighterRequestAccess();
     },
   },
@@ -90,6 +90,8 @@ export function ConnectWallet({
           {error}
         </p>
       )}
+      {/* Not while anything runs: its reload would cut that off. */}
+      {state === "ready" && !busy && !pending && <LobstrDisconnect />}
     </div>
   );
 }
@@ -98,16 +100,21 @@ export function ConnectWallet({
  * to their form need a way out. The reload drops everything read for the old
  * wallet. Render it only once the gate has checked. */
 export function LobstrDisconnect() {
-  if (!lobstrAddress()) return null;
+  const [busy, setBusy] = useState(false);
+  if (!busy && !lobstrAddress()) return null;
   return (
     <button
       type="button"
-      onClick={() => {
-        forgetLobstr();
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        await lobstrDisconnect();
         window.location.reload();
       }}
-      className="mx-auto flex items-center gap-2 rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium text-graphite transition-colors hover:border-graphite hover:text-ink"
+      className="mx-auto flex items-center gap-2 rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium text-graphite transition-colors hover:border-graphite hover:text-ink disabled:opacity-50"
     >
+      {/* The reload would kill a payment started while this waits. */}
+      {busy && <span className="fixed inset-0 z-50" />}
       <LogOutIcon className="h-4 w-4" />
       Disconnect LOBSTR
     </button>

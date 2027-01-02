@@ -384,7 +384,7 @@ export function Inbox() {
 
     try {
       // Before the proof, so a lapsed grant surfaces from the click, not 15-30 s in.
-      await freighterEnsureAccess();
+      await freighterEnsureAccess(address);
       set({ state: "proving" });
       const {
         proof_a,
