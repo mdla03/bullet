@@ -14,6 +14,7 @@ import { githubUserExists } from "./github.js";
 import { requireAuth, serviceClient } from "./supabase.js";
 import { verifyLinkWalletSig, passkeyLinkError, type PasskeyAssertion } from "./verify.js";
 import * as passkeyChain from "./passkey_chain.js";
+import { relayRouter } from "./relay.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { CONTRACT_ID, ADMIN_KEY } from "./chain_config.js";
 
@@ -409,6 +410,10 @@ app.post("/wallet/link", requireAuth, async (req: Request, res: Response) => {
 // ── /telegram/link: Telegram Login Widget proof (telegram.ts) ─────────────────
 
 app.use(telegramRouter(rateLimit(10, 10 * 60 * 1000)));
+
+// ── /relay: fee-sponsored smart account transactions (relay.ts) ───────────────
+
+app.use(relayRouter(rateLimit(20, 10 * 60 * 1000)));
 
 // ── /invite: send-to-unregistered flow ────────────────────────────────────────
 
