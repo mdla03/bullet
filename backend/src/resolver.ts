@@ -12,7 +12,8 @@ import * as indexer from "./indexer.js";
 import { telegramRouter } from "./telegram.js";
 import { githubUserExists } from "./github.js";
 import { requireAuth, serviceClient } from "./supabase.js";
-import { verifyLinkWalletSig } from "./verify.js";
+import { verifyLinkWalletSig, passkeyLinkError, type PasskeyAssertion } from "./verify.js";
+import * as passkeyChain from "./passkey_chain.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { CONTRACT_ID, ADMIN_KEY } from "./chain_config.js";
 
@@ -334,27 +335,64 @@ app.get("/me", requireAuth, or503(async (req, res) => {
 
 app.post("/wallet/link", requireAuth, async (req: Request, res: Response) => {
   const userId = (req as Request & { userId?: string }).userId!;
-  const { stellarAddress, zeekPayPubKey, signature, confirmMerge } = req.body as {
+  const { stellarAddress, zeekPayPubKey, signature, assertion, confirmMerge } = req.body as {
     stellarAddress?: string;
     zeekPayPubKey?: string;
     signature?: string;
+    assertion?: PasskeyAssertion;
     confirmMerge?: boolean;
   };
-  if (!stellarAddress || !STELLAR_RE.test(stellarAddress))
-    return void badRequest(res, "stellarAddress must be a valid Stellar public key (G…)");
+  const isContract =
+    typeof stellarAddress === "string" && StellarSdk.StrKey.isValidContract(stellarAddress);
+  if (!stellarAddress || !(isContract || STELLAR_RE.test(stellarAddress)))
+    return void badRequest(res, "stellarAddress must be a valid Stellar address (G… or C…)");
   if (!zeekPayPubKey || !ZEEKPAY_KEY_RE.test(zeekPayPubKey))
     return void badRequest(res, "zeekPayPubKey must be a 64-char lowercase hex string");
-  if (!signature || !SIG_RE.test(signature))
-    return void badRequest(res, "signature must be a 128-char lowercase hex string");
-  if (!verifyLinkWalletSig(userId, stellarAddress, signature))
-    return void res.status(400).json({ error: "invalid_signature" });
+
+  let proof: string;
+  if (isContract) {
+    // A C address has no key of its own: the proof is a WebAuthn assertion
+    // checked against the account's on-chain signer.
+    if (
+      typeof assertion?.authenticatorData !== "string" ||
+      typeof assertion.clientDataJSON !== "string" ||
+      typeof assertion.signature !== "string"
+    )
+      return void badRequest(res, "assertion is required for a smart account");
+    let account: passkeyChain.SmartAccountState | null;
+    try {
+      account = await passkeyChain.readSmartAccount(stellarAddress);
+    } catch (e) {
+      console.error("[resolver] /wallet/link chain read failed:", e);
+      return void res.status(503).json({ error: "unavailable", detail: "Try again shortly." });
+    }
+    const failed = account
+      ? passkeyLinkError({
+          userId,
+          contractId: stellarAddress,
+          zeekPayPubKey,
+          assertion,
+          account,
+          allowedOrigins: ALLOWED_ORIGINS,
+          rpId: process.env.PASSKEY_RP_ID ?? process.env.NEXT_PUBLIC_PASSKEY_RP_ID,
+        })
+      : "account_not_found";
+    if (failed) return void res.status(400).json({ error: "invalid_signature", detail: failed });
+    proof = `passkey:${assertion.signature}`;
+  } else {
+    if (!signature || !SIG_RE.test(signature))
+      return void badRequest(res, "signature must be a 128-char lowercase hex string");
+    if (!verifyLinkWalletSig(userId, stellarAddress, signature))
+      return void res.status(400).json({ error: "invalid_signature" });
+    proof = signature;
+  }
 
   const result = await store.attachWallet(
     userId,
     {
       stellar_address: stellarAddress,
       bullet_pubkey: zeekPayPubKey,
-      signature,
+      signature: proof,
     },
     { confirmMerge: confirmMerge === true }
   );
