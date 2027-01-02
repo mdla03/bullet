@@ -10,6 +10,15 @@ or authenticator. The manual runs that do are listed at the end and are not done
 Limits: testnet only, amounts are visible on pool deposits and withdrawals,
 single-contributor trusted setup, no external audit.
 
+## LOBSTR is off by default
+
+The connect screen offers LOBSTR only when `NEXT_PUBLIC_LOBSTR_ENABLED=1`. It has
+never been run with a real LOBSTR wallet, only simulated: unit tests against a
+stand-in for Stellar Wallets Kit, and a scripted WalletConnect wallet holding a
+local key. With the flag off there is no LOBSTR button, a stored LOBSTR address
+is ignored and the Content-Security-Policy gains no hosts. Leave it off until the
+phone run below passes.
+
 ## Passkey: register, connect, sign (`scripts/passkey_e2e.mts`)
 
 | Step | Transaction |
@@ -51,16 +60,16 @@ Line 4 was rejected once and retried alone. The CSV was checked against Horizon.
 |---|---|
 | freighter: deposit | [`df8c2642e9f2…`](https://stellar.expert/explorer/testnet/tx/df8c2642e9f245793ec8c7dbf926478cde52591d0b0f6a877a23c49cf33beef6) |
 | freighter: claim | [`87d618caafb1…`](https://stellar.expert/explorer/testnet/tx/87d618caafb15d30ca7df21b17f68e75a11acf589b33bef12efe27ba86bcd20f) |
-| lobstr: deposit | [`5f32784950a1…`](https://stellar.expert/explorer/testnet/tx/5f32784950a16c562e7cdfac87231f12e81a86d566b9e25a1ca24f15f582bb5b) |
-| lobstr: claim | [`19dde004a7ff…`](https://stellar.expert/explorer/testnet/tx/19dde004a7ff12831df14b326c60da18c571866a95284f46605793748e75e0f6) |
+| lobstr (simulated): deposit | [`5f32784950a1…`](https://stellar.expert/explorer/testnet/tx/5f32784950a16c562e7cdfac87231f12e81a86d566b9e25a1ca24f15f582bb5b) |
+| lobstr (simulated): claim | [`19dde004a7ff…`](https://stellar.expert/explorer/testnet/tx/19dde004a7ff12831df14b326c60da18c571866a95284f46605793748e75e0f6) |
 
 ## Manual runs still required
 
 Record the screen and add each hash here.
 
 - [ ] Freighter extension: connect on the new screen, one send, one claim.
-- [ ] LOBSTR phone: connect, one deposit, one claim. Note whether it signs
-  messages.
+- [ ] LOBSTR phone, with `NEXT_PUBLIC_LOBSTR_ENABLED=1` and a real WalletConnect
+  project ID: connect, one deposit, one claim. Note whether it signs messages.
 - [ ] Private send and withdrawal to a GitHub handle.
 - [ ] The same for a Discord handle.
 - [ ] The same for a Telegram handle.

@@ -1,7 +1,9 @@
 # Week 3 plan (Sprint 2, days 15 to 21)
 
-Written 2027-01-02 against `master` at `7590b7c`. Nothing here has been run on
-testnet. Paths under `frontend/src` unless noted.
+Written 2027-01-02 against `master` at `7590b7c`. Scripted testnet runs since then
+are listed in `week3-validation.md`. The manual wallet, phone and handle runs are
+not done. LOBSTR is off by default (`NEXT_PUBLIC_LOBSTR_ENABLED`) and has only
+been simulated. Paths under `frontend/src` unless noted.
 
 ## SOW targets for week 3
 

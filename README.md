@@ -71,6 +71,12 @@ npx tsx --env-file=.env.local scripts/verify_round_csv.mts payout-round.csv <sen
 `frontend/scripts/passkey_e2e.mts` needs `OZ_CHANNELS_API_KEY` and a headless Chrome
 in `CHROME`. Results of the last run are in `week3-validation.md`.
 
+### LOBSTR
+
+Off by default. It has only been simulated, never run with a real LOBSTR wallet.
+Set `NEXT_PUBLIC_LOBSTR_ENABLED=1` (exactly `1`) and
+`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`, then rebuild: both are read at build time.
+
 ## Deployment
 
 ### Testnet

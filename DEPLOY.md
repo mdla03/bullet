@@ -591,6 +591,10 @@ Testnet artifacts pinned with `smart-account-kit@0.10.0`, in both
 
 Backend environment:
 
+- `PASSKEY_ENABLED`: only `1` turns on `POST /relay` and linking a passkey (C...)
+  wallet, whatever else is set. Freighter linking is not affected. It must stay
+  off until passkey wallets can open the inbox and claim: payments to a linked
+  passkey wallet go to an inbox the app cannot open yet, and there are no refunds.
 - `OZ_CHANNELS_API_KEY`: without it `POST /relay` returns 503 and no passkey
   account can be deployed.
 - `ZEEKPAY_CONTRACT_ID`, `USDC_SAC_ID`, `USDT_SAC_ID`: the relay forwards only
@@ -599,5 +603,6 @@ Backend environment:
 
 Frontend environment: `NEXT_PUBLIC_PASSKEY_RP_ID=sendbullet.xyz`.
 
-The relay rate limit is in memory and keyed by IP. It is not a spending limit.
+`POST /relay` requires a signed-in user. Its rate limit is in memory and counted
+per user. It is not a spending limit.
 Set a fee limit on the relayer key until quotas exist.
