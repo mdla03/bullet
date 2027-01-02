@@ -20,6 +20,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as StellarSdk from "@stellar/stellar-sdk";
 
+// LOBSTR is off by default, see lib/lobstr.ts.
+process.env.NEXT_PUBLIC_LOBSTR_ENABLED = "1";
 const PATHS = process.argv[2] ? [process.argv[2]] : ["freighter", "lobstr"];
 const PASSPHRASE = process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE ?? StellarSdk.Networks.TESTNET;
 assert.equal(PASSPHRASE, StellarSdk.Networks.TESTNET, "testnet only");

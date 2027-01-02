@@ -11,8 +11,12 @@ const PASSPHRASE =
 // FreighterGate matches this wording to offer a reconnect.
 const LOST = "LOBSTR is not currently connected.";
 
+// Off until it has run against a real LOBSTR wallet. While off, a stored
+// address is ignored and every wallet call takes the Freighter path.
+export const lobstrEnabled = () => process.env.NEXT_PUBLIC_LOBSTR_ENABLED === "1";
+
 export const lobstrAddress = (): string | null =>
-  typeof localStorage === "undefined" ? null : localStorage.getItem(KEY);
+  !lobstrEnabled() || typeof localStorage === "undefined" ? null : localStorage.getItem(KEY);
 
 export function forgetLobstr() {
   if (typeof localStorage !== "undefined") localStorage.removeItem(KEY);
@@ -58,6 +62,10 @@ async function load() {
       icons: [`${window.location.origin}/logomark.svg`],
     },
     allowedChains: [TESTNET ? WalletConnectTargetChain.TESTNET : WalletConnectTargetChain.PUBLIC],
+    // Keep usage telemetry down. AppKit sends some events anyway, see next.config.ts.
+    signClientOptions: { telemetryEnabled: false },
+    // The type asks for a full config, but the kit merges this over its own.
+    appKitOptions: { features: { analytics: false } } as never,
   });
   // init also starts the kit's persistence, which keeps sessions across reloads.
   StellarWalletsKit.init({ network: TESTNET ? Networks.TESTNET : Networks.PUBLIC, modules: [wc] });
@@ -135,7 +143,9 @@ async function session(): Promise<{ wc: Awaited<ReturnType<typeof load>>; addres
 export async function lobstrSignTransaction(xdr: string, networkPassphrase: string): Promise<string> {
   const { wc, address } = await session();
   const { signedTxXdr } = await wc.signTransaction(xdr, { networkPassphrase, address }).catch((e) => {
-    throw walletError(e, "LOBSTR");
+    const error = walletError(e, "LOBSTR");
+    // The prefix marks the wallet's own words, see isWalletMessage.
+    throw isWalletMessage(error.message) ? error : new Error(`LOBSTR: ${error.message}`);
   });
   if (!signedTxXdr) throw new Error("LOBSTR returned no signed transaction.");
   return signedTxXdr;

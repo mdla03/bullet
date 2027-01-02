@@ -48,6 +48,7 @@ import {
   FreighterGate,
   useFreighterGate,
 } from "@/components/FreighterGate";
+import { LobstrDisconnect } from "@/components/ConnectWallet";
 
 const RESOLVER_URL = process.env.NEXT_PUBLIC_RESOLVER_URL ?? "http://localhost:3001";
 const FRONTEND_URL = process.env.NEXT_PUBLIC_FRONTEND_URL ?? "https://sendbullet.xyz";
@@ -810,6 +811,8 @@ export default function PayoutRound() {
           )}
         </section>
       )}
+
+      {gate.state === "ready" && !running && <LobstrDisconnect />}
     </>
   );
 }

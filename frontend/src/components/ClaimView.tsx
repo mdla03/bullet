@@ -9,7 +9,6 @@ import { createClient } from "@/lib/supabase/client";
 import { getMe } from "@/lib/api";
 import { freighterEnsureAccess, freighterGetAddressIfAllowed } from "@/lib/freighter";
 import { humanizeChainError } from "@/lib/chain_errors";
-import { isWalletMessage } from "@/lib/lobstr";
 import { AlertCircleIcon, ChevronDownIcon, InboxIcon } from "@/components/icons";
 import { ErrorDetails } from "@/components/ErrorDetails";
 import { ConnectWallet } from "@/components/ConnectWallet";
@@ -285,7 +284,7 @@ export function ClaimView({ encoded }: { encoded: string }) {
           <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
             <ErrorDetails
               message={
-                errorIsClaim && !isWalletMessage(error) ? humanizeChainError(error, tokenLabel) : error
+                errorIsClaim ? humanizeChainError(error, tokenLabel) : error
               }
               details={errorIsClaim ? error : undefined}
             />

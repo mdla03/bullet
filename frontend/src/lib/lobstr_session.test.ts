@@ -8,6 +8,8 @@ import { sep53Digest } from "./walletconnect";
 const KEY = "bullet:lobstr-address";
 const me = Keypair.random();
 
+process.env.NEXT_PUBLIC_LOBSTR_ENABLED = "1";
+
 const storage = new Map<string, string>();
 Object.assign(globalThis, {
   localStorage: {
@@ -173,4 +175,29 @@ test("a session without message signing is not asked to sign one", async () => {
   methods = ["stellar_signXDR"];
   signMessage = async () => assert.fail("asked anyway");
   await assert.rejects(lobstrSignMessage("hello"), /didn't allow message signing/);
+});
+
+test("a signature that is not SEP-53 is refused", async () => {
+  const { lobstrSignMessage } = await import("./lobstr");
+  connected();
+  signMessage = async (m) => ({ signedMessage: me.sign(Buffer.from(m)).toString("base64") });
+  await assert.rejects(lobstrSignMessage("hello"), /didn't match the SEP-53 format/);
+});
+
+test("a reused session on the other network is refused and forgotten", async () => {
+  const { lobstrConnect } = await import("./lobstr");
+  connected();
+  account = `stellar:pubnet:${me.publicKey()}`;
+  getAddress = async () => assert.fail("opened a new approval");
+  await assert.rejects(lobstrConnect(), /another network. Switch it to Testnet/);
+  assert.equal(storage.get(KEY), undefined);
+});
+
+test("a wallet error while signing reads as the wallet's, not the network's", async () => {
+  const { lobstrSignTransaction } = await import("./lobstr");
+  const { humanizeChainError } = await import("./chain_errors");
+  connected();
+  rejection = { code: -32000, message: "Request expired. Please try again." };
+  const error = await lobstrSignTransaction("XDR", "PASS").then(assert.fail, (e: Error) => e);
+  assert.equal(humanizeChainError(error.message, "XLM"), "LOBSTR: Request expired. Please try again.");
 });

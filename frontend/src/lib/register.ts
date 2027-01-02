@@ -14,6 +14,12 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
+/** Only once /me has loaded and shows no wallet. While it is loading or failed,
+ * the account may already have one. */
+export function offerPasskey(me: { wallet?: unknown } | null, changing: boolean): boolean {
+  return !changing && !!me && !me.wallet;
+}
+
 /** Freighter signMessage returns Buffer (v3) or base64 string (v4). Normalize to hex. */
 export function signatureToHex(signed: Uint8Array | string): string {
   if (typeof signed === "string") {

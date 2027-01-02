@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ExternalLinkIcon, LoaderIcon, WalletIcon } from "@/components/icons";
+import { ExternalLinkIcon, LoaderIcon, LogOutIcon, WalletIcon } from "@/components/icons";
 import { freighterRequestAccess } from "@/lib/freighter";
-import { forgetLobstr, lobstrAddress, lobstrConnect } from "@/lib/lobstr";
+import { forgetLobstr, lobstrAddress, lobstrConnect, lobstrEnabled } from "@/lib/lobstr";
 import type { FreighterGateState } from "@/components/FreighterGate";
 
 /** Fired after a connect attempt, so open gates re-check. */
@@ -59,7 +59,7 @@ export function ConnectWallet({
 
   return (
     <div className="space-y-2">
-      {WALLETS.map((w) => {
+      {WALLETS.filter((w) => w.id !== "lobstr" || lobstrEnabled()).map((w) => {
         if (w.id === "freighter" && state === "not-installed")
           return (
             <a
@@ -91,5 +91,25 @@ export function ConnectWallet({
         </p>
       )}
     </div>
+  );
+}
+
+/** A stored LOBSTR address skips the connect screen, so pages that go straight
+ * to their form need a way out. The reload drops everything read for the old
+ * wallet. Render it only once the gate has checked. */
+export function LobstrDisconnect() {
+  if (!lobstrAddress()) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        forgetLobstr();
+        window.location.reload();
+      }}
+      className="mx-auto flex items-center gap-2 rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium text-graphite transition-colors hover:border-graphite hover:text-ink"
+    >
+      <LogOutIcon className="h-4 w-4" />
+      Disconnect LOBSTR
+    </button>
   );
 }

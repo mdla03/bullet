@@ -25,6 +25,7 @@ import {
   isFreighterAccessLost,
   useFreighterGate,
 } from "@/components/FreighterGate";
+import { LobstrDisconnect } from "@/components/ConnectWallet";
 import { Skeleton } from "@/components/Skeleton";
 import { humanizeChainError } from "@/lib/chain_errors";
 import Link from "next/link";
@@ -987,6 +988,8 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
         </>
       )}
     </div>
+
+      {gate.state === "ready" && !busy && <LobstrDisconnect />}
 
       {error &&
         (isFreighterAccessLost(error) ? (

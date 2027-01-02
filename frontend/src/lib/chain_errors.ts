@@ -1,3 +1,5 @@
+import { isWalletMessage } from "./lobstr";
+
 // Match the token's diagnostic text, not Error(Contract, #10): that code
 // collides with Bullet's own contract error codes.
 export const isInsufficientBalance = (raw: string) =>
@@ -11,6 +13,8 @@ export function humanizeChainError(
   assetLabel?: string,
   context: "claim" | "send" = "claim"
 ): string {
+  // A cancel or a wallet's own error never reached the network.
+  if (isWalletMessage(raw)) return raw;
   if (/trustline entry is missing/i.test(raw)) {
     return assetLabel
       ? `Your wallet has no ${assetLabel} trustline yet.`

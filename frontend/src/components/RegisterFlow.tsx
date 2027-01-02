@@ -29,6 +29,7 @@ import {
   KEY_DOMAIN_MESSAGE,
   buildLinkWalletChallenge,
   deriveBulletPubKey,
+  offerPasskey,
   signatureToHex,
 } from "@/lib/register";
 import { ConnectWallet } from "@/components/ConnectWallet";
@@ -565,9 +566,9 @@ export function RegisterFlow({
             </p>
           )}
           <ConnectWallet state={gate.state} busy={working === "connect"} onConnected={connectWallet} />
-          {!changing && (
+          {me && offerPasskey(me, changing) && (
             <PasskeyConnect
-              userId={me?.userId ?? session.user.id}
+              userId={me.userId}
               userName={primaryHandle || "bullet"}
               onLinked={refreshMe}
             />

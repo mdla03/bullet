@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair } from "@stellar/stellar-base";
 
+process.env.NEXT_PUBLIC_LOBSTR_ENABLED = "1";
+
 const storage = new Map<string, string>();
 Object.assign(globalThis, {
   localStorage: {
