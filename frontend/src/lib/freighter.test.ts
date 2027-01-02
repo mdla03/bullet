@@ -8,7 +8,8 @@ import test from "node:test";
 type Listener = (ev: { source: unknown; data: Record<string, unknown> }) => void;
 const listeners = new Set<Listener>();
 const calls: string[] = [];
-const ext = { installed: true, allowed: true };
+const TESTNET = "Test SDF Network ; September 2015";
+const ext = { installed: true, allowed: true, network: TESTNET, reject: false };
 
 const fakeWindow: Record<string, unknown> = {
   location: { origin: "http://localhost" },
@@ -28,8 +29,12 @@ const fakeWindow: Record<string, unknown> = {
         ext.allowed = true;
         reply.publicKey = "GADDR";
         break;
+      case "REQUEST_NETWORK_DETAILS":
+        reply.networkDetails = { networkPassphrase: ext.network };
+        break;
       case "SUBMIT_TRANSACTION":
-        reply.signedTransaction = "SIGNED";
+        if (ext.reject) reply.apiError = { code: -4, message: "The user rejected this request." };
+        else reply.signedTransaction = "SIGNED";
         break;
       case "SUBMIT_BLOB":
         reply.signedBlob = "SIG";
@@ -47,7 +52,7 @@ const fakeWindow: Record<string, unknown> = {
 (globalThis as { window?: unknown }).window = fakeWindow;
 
 function reset(patch: Partial<typeof ext> = {}) {
-  Object.assign(ext, { installed: true, allowed: true }, patch);
+  Object.assign(ext, { installed: true, allowed: true, network: TESTNET, reject: false }, patch);
   calls.length = 0;
   delete fakeWindow.stellar;
 }
@@ -95,4 +100,18 @@ test("the mobile in-app browser is always ready and never probes the extension",
   const { freighterAccessState } = await lib();
   assert.equal(await freighterAccessState(), "ready");
   assert.equal(calls.length, 0);
+});
+
+test("a wallet on another network is not asked to sign", async () => {
+  const { freighterRequestAccess, freighterSignTransaction } = await lib();
+  reset({ network: "Public Global Stellar Network ; September 2015" });
+  await assert.rejects(freighterSignTransaction("XDR", TESTNET), /another network. Switch it to Testnet/);
+  assert.ok(!calls.includes("SUBMIT_TRANSACTION"));
+  await assert.rejects(freighterRequestAccess(), /another network/);
+});
+
+test("a rejected signature reads as a cancel", async () => {
+  reset({ reject: true });
+  const { freighterSignTransaction } = await lib();
+  await assert.rejects(freighterSignTransaction("XDR", TESTNET), /^Error: You cancelled the request in Freighter\.$/);
 });

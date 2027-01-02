@@ -1,0 +1,95 @@
+"use client";
+
+import { useState } from "react";
+import { ExternalLinkIcon, LoaderIcon, WalletIcon } from "@/components/icons";
+import { freighterRequestAccess } from "@/lib/freighter";
+import { forgetLobstr, lobstrAddress, lobstrConnect } from "@/lib/lobstr";
+import type { FreighterGateState } from "@/components/FreighterGate";
+
+/** Fired after a connect attempt, so open gates re-check. */
+export const WALLET_EVENT = "bullet:wallet";
+
+const PILL =
+  "flex w-full items-center justify-center gap-2 rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50";
+
+/** Add an entry here (passkey next) and every connect screen offers it. */
+const WALLETS = [
+  {
+    id: "freighter",
+    name: "Freighter",
+    connect: async () => {
+      forgetLobstr();
+      await freighterRequestAccess();
+    },
+  },
+  { id: "lobstr", name: "LOBSTR", connect: lobstrConnect },
+] as const;
+
+/** The one connect screen. `onConnected` runs after the wallet approves. With a
+ * `verb`, the connected wallet's button reads "Unlock with Freighter". */
+export function ConnectWallet({
+  state,
+  verb,
+  busy = false,
+  onConnected,
+}: {
+  state: FreighterGateState;
+  verb?: "Unlock" | "Open";
+  busy?: boolean;
+  onConnected?: () => unknown;
+}) {
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState("");
+  // Read only once the gate has checked, so server and client render alike.
+  const current = state === "ready" ? (lobstrAddress() ? "lobstr" : "freighter") : null;
+
+  async function run({ id, connect }: (typeof WALLETS)[number]) {
+    setError("");
+    setPending(id);
+    try {
+      await connect();
+      await onConnected?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPending("");
+      window.dispatchEvent(new Event(WALLET_EVENT));
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      {WALLETS.map((w) => {
+        if (w.id === "freighter" && state === "not-installed")
+          return (
+            <a
+              key={w.id}
+              href="https://www.freighter.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={PILL}
+            >
+              <ExternalLinkIcon className="h-5 w-5" />
+              Install Freighter
+            </a>
+          );
+        const waiting = pending === w.id;
+        return (
+          <button key={w.id} onClick={() => run(w)} disabled={busy || !!pending} className={PILL}>
+            {waiting ? <LoaderIcon className="h-5 w-5 animate-spin" /> : <WalletIcon className="h-5 w-5" />}
+            {waiting
+              ? "Waiting for your wallet…"
+              : verb && current === w.id
+                ? `${verb} with ${w.name}`
+                : `Connect ${w.name}`}
+          </button>
+        );
+      })}
+      {error && (
+        <p role="alert" className="break-words text-sm text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

@@ -18,6 +18,30 @@ export function forgetLobstr() {
   if (typeof localStorage !== "undefined") localStorage.removeItem(KEY);
 }
 
+const TESTNET = PASSPHRASE.includes("Test SDF");
+const NETWORK = TESTNET ? "Testnet" : "Mainnet";
+
+const CANCELLED = "You cancelled the request";
+
+/** Wallets reject with strings or plain objects. Return one readable Error. */
+export function walletError(e: unknown, wallet: "Freighter" | "LOBSTR"): Error {
+  const { code, message } = (typeof e === "object" && e ? e : {}) as { code?: unknown; message?: unknown };
+  const text = typeof message === "string" ? message : String(e);
+  // WalletConnect 5100: unsupported chains. 5101: unsupported methods.
+  if (code === 5100 || /(unsupported|rejected) chains/i.test(text))
+    return new Error(`${wallet} didn't offer a ${NETWORK} account. Switch it to ${NETWORK} and try again.`);
+  if (code === 5101 || /(unsupported|rejected) methods/i.test(text))
+    return new Error(`${wallet} can't sign for this site. Use a different wallet.`);
+  // Freighter -4 and WalletConnect 5000: the user said no.
+  if (code === -4 || code === 5000 || /reject|declin|denied/i.test(text))
+    return new Error(`${CANCELLED} in ${wallet}.`);
+  return e instanceof Error ? e : new Error(text);
+}
+
+/** True for lines written for the user, which chain error rewriting must keep. */
+export const isWalletMessage = (message: string) =>
+  message.startsWith(CANCELLED) || /^(Freighter|LOBSTR)\b/.test(message);
+
 async function load() {
   const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
   if (!projectId) throw new Error("LOBSTR connections aren't configured on this deployment.");
@@ -25,7 +49,6 @@ async function load() {
   const { WalletConnectModule, WalletConnectTargetChain } = await import(
     "@creit.tech/stellar-wallets-kit/modules/wallet-connect"
   );
-  const testnet = PASSPHRASE.includes("Test SDF");
   const wc = new WalletConnectModule({
     projectId,
     metadata: {
@@ -34,10 +57,10 @@ async function load() {
       url: window.location.origin,
       icons: [`${window.location.origin}/logomark.svg`],
     },
-    allowedChains: [testnet ? WalletConnectTargetChain.TESTNET : WalletConnectTargetChain.PUBLIC],
+    allowedChains: [TESTNET ? WalletConnectTargetChain.TESTNET : WalletConnectTargetChain.PUBLIC],
   });
   // init also starts the kit's persistence, which keeps sessions across reloads.
-  StellarWalletsKit.init({ network: testnet ? Networks.TESTNET : Networks.PUBLIC, modules: [wc] });
+  StellarWalletsKit.init({ network: TESTNET ? Networks.TESTNET : Networks.PUBLIC, modules: [wc] });
   // The module starts its client without awaiting it.
   for (let i = 0; !(await wc.isAvailable()); i++) {
     if (i === 100) throw new Error("Couldn't start WalletConnect. Try again.");
@@ -53,17 +76,29 @@ const getModule = () =>
     throw e;
   }));
 
-async function hasSession(address: string): Promise<boolean> {
+async function findSession(address: string) {
   const wc = await getModule();
   const { wcSessionPaths } = await import("@creit.tech/stellar-wallets-kit/state");
-  const live = new Set((await wc.getSessions()).map((s) => s.topic));
-  return wcSessionPaths.value.some((p) => p.publicKey === address && live.has(p.topic));
+  const topics = new Set(wcSessionPaths.value.filter((p) => p.publicKey === address).map((p) => p.topic));
+  return (await wc.getSessions()).find((s) => topics.has(s.topic));
+}
+
+/** A wallet on the other network can still approve, with the wrong account. */
+async function checkNetwork(address: string) {
+  const accounts = (await findSession(address))?.namespaces?.stellar?.accounts;
+  if (accounts && !accounts.includes(`stellar:${TESTNET ? "testnet" : "pubnet"}:${address}`)) {
+    forgetLobstr();
+    throw new Error(`LOBSTR is on another network. Switch it to ${NETWORK} and try again.`);
+  }
 }
 
 /** Reuse the live session, or show the QR code and wait for approval. */
 export async function lobstrConnect(): Promise<string> {
   const stored = lobstrAddress();
-  if (stored && (await hasSession(stored))) return stored;
+  if (stored && (await findSession(stored))) {
+    await checkNetwork(stored);
+    return stored;
+  }
   const wc = await getModule();
   let done = false;
   let stop = () => {};
@@ -78,7 +113,10 @@ export async function lobstrConnect(): Promise<string> {
     });
   });
   try {
-    const { address } = await Promise.race([wc.getAddress(), abandoned]);
+    const { address } = await Promise.race([wc.getAddress(), abandoned]).catch((e) => {
+      throw walletError(e, "LOBSTR");
+    });
+    await checkNetwork(address);
     localStorage.setItem(KEY, address);
     return address;
   } finally {
@@ -90,13 +128,15 @@ export async function lobstrConnect(): Promise<string> {
 
 async function session(): Promise<{ wc: Awaited<ReturnType<typeof load>>; address: string }> {
   const address = lobstrAddress();
-  if (!address || !(await hasSession(address))) throw new Error(LOST);
+  if (!address || !(await findSession(address))) throw new Error(LOST);
   return { wc: await getModule(), address };
 }
 
 export async function lobstrSignTransaction(xdr: string, networkPassphrase: string): Promise<string> {
   const { wc, address } = await session();
-  const { signedTxXdr } = await wc.signTransaction(xdr, { networkPassphrase, address });
+  const { signedTxXdr } = await wc.signTransaction(xdr, { networkPassphrase, address }).catch((e) => {
+    throw walletError(e, "LOBSTR");
+  });
   if (!signedTxXdr) throw new Error("LOBSTR returned no signed transaction.");
   return signedTxXdr;
 }
@@ -112,10 +152,17 @@ export function checkSignature(message: string, address: string, signature: stri
 
 export async function lobstrSignMessage(message: string): Promise<string> {
   const { wc, address } = await session();
+  const methods = (await findSession(address))?.namespaces?.stellar?.methods;
+  if (methods && !methods.includes("stellar_signMessage"))
+    throw new Error(
+      "LOBSTR didn't allow message signing, which unlocking and registering need. Use Freighter for those."
+    );
   let signed: string;
   try {
     ({ signedMessage: signed } = await wc.signMessage(message, { networkPassphrase: PASSPHRASE, address }));
-  } catch {
+  } catch (e) {
+    const error = walletError(e, "LOBSTR");
+    if (error.message.startsWith(CANCELLED)) throw error;
     throw new Error(
       "LOBSTR didn't sign the message. Unlocking and registering need message signing, which LOBSTR may not support. Use Freighter for those."
     );

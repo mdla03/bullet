@@ -748,7 +748,7 @@ export default function PayoutRound() {
             !tooManyInvites &&
             (gate.state !== "ready" ? (
               gate.state === "checking" ? null : (
-                <FreighterGate state={gate.state} onClick={gate.connect} busy={gate.connecting} />
+                <FreighterGate state={gate.state} />
               )
             ) : (
               <button

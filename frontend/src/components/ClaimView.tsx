@@ -9,13 +9,12 @@ import { createClient } from "@/lib/supabase/client";
 import { getMe } from "@/lib/api";
 import { freighterEnsureAccess, freighterGetAddressIfAllowed } from "@/lib/freighter";
 import { humanizeChainError } from "@/lib/chain_errors";
+import { isWalletMessage } from "@/lib/lobstr";
 import { AlertCircleIcon, ChevronDownIcon, InboxIcon } from "@/components/icons";
 import { ErrorDetails } from "@/components/ErrorDetails";
+import { ConnectWallet } from "@/components/ConnectWallet";
 import {
-  ConnectFreighterButton,
-  ConnectLobstrButton,
   FreighterLostAccess,
-  InstallFreighterLink,
   isFreighterAccessLost,
   useFreighterGate,
 } from "@/components/FreighterGate";
@@ -285,20 +284,18 @@ export function ClaimView({ encoded }: { encoded: string }) {
         ) : (
           <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
             <ErrorDetails
-              message={errorIsClaim ? humanizeChainError(error, tokenLabel) : error}
+              message={
+                errorIsClaim && !isWalletMessage(error) ? humanizeChainError(error, tokenLabel) : error
+              }
               details={errorIsClaim ? error : undefined}
             />
           </div>
         ))}
 
-      {/* Connect button */}
-      {(step === "ready" || step === "error" || step === "connecting") &&
-        (gate.state === "not-installed" ? (
-          <InstallFreighterLink />
-        ) : (
-          <ConnectFreighterButton onClick={handleConnect} busy={step === "connecting"} />
-        ))}
-      {(step === "ready" || step === "error") && <ConnectLobstrButton onConnected={handleConnect} />}
+      {/* Connect screen */}
+      {(step === "ready" || step === "error" || step === "connecting") && (
+        <ConnectWallet state={gate.state} onConnected={handleConnect} />
+      )}
 
       {/* Claim button — after wallet verified */}
       {step === "matched" && (

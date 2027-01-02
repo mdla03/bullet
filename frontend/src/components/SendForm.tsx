@@ -586,7 +586,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
         <Skeleton className="h-11 rounded-full" />
       </div>
     ) : (
-      <FreighterGate state={gate.state} onClick={gate.connect} busy={gate.connecting} />
+      <FreighterGate state={gate.state} />
     );
   }
 

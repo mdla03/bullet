@@ -31,7 +31,8 @@ import {
   deriveBulletPubKey,
   signatureToHex,
 } from "@/lib/register";
-import { ConnectLobstrButton } from "@/components/FreighterGate";
+import { ConnectWallet } from "@/components/ConnectWallet";
+import { useFreighterGate } from "@/components/FreighterGate";
 import { forgetLobstr } from "@/lib/lobstr";
 
 // Sign-in buttons: every enabled handle type proven via Supabase OAuth, that
@@ -107,6 +108,7 @@ export function RegisterFlow({
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [address, setAddress] = useState("");
+  const gate = useFreighterGate();
   const [working, setWorking] = useState<
     "" | "oauth" | "email" | "connect" | "link"
   >("");
@@ -553,7 +555,7 @@ export function RegisterFlow({
             <p className="text-sm text-graphite">
               Payments to{" "}
               <span className="font-medium text-ink">{primaryHandle || "you"}</span> will
-              go to the new wallet. Connect it in Freighter first.
+              go to the new wallet. Connect that wallet below.
             </p>
           ) : (
             <p className="text-sm text-graphite">
@@ -561,22 +563,7 @@ export function RegisterFlow({
               <span className="font-medium text-ink">{primaryHandle || "you"}</span>.
             </p>
           )}
-          <button
-            onClick={() => {
-              forgetLobstr();
-              connectWallet();
-            }}
-            disabled={working === "connect"}
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-ink px-5 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
-          >
-            {working === "connect" ? (
-              <LoaderIcon className="h-5 w-5 animate-spin" />
-            ) : (
-              <WalletIcon className="h-5 w-5" />
-            )}
-            Connect Freighter
-          </button>
-          <ConnectLobstrButton onConnected={connectWallet} />
+          <ConnectWallet state={gate.state} busy={working === "connect"} onConnected={connectWallet} />
           {changing ? (
             <button
               onClick={() => {

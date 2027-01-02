@@ -262,7 +262,7 @@ export function Inbox() {
       const match = known.find((w) => w.stellar_address === addr);
       if (!match)
         throw new Error(
-          `This isn't a wallet linked to your account. Switch Freighter to ${shortAddr(wallet.stellar_address)} and try again.`
+          `This isn't a wallet linked to your account. Switch your wallet to ${shortAddr(wallet.stellar_address)} and try again.`
         );
 
       const signed = await freighterSignMessage(KEY_DOMAIN_MESSAGE, addr);
@@ -554,7 +554,7 @@ export function Inbox() {
           <p key={w.bullet_pubkey} className="text-sm text-graphite">
             {n} unclaimed {n === 1 ? "note is" : "notes are"} addressed to{" "}
             <span className="font-mono text-ink">{shortAddr(w.stellar_address)}</span>.
-            Connect that wallet in Freighter and unlock again to claim them.
+            Connect that wallet and unlock again to claim them.
           </p>
         );
       })}
@@ -580,9 +580,8 @@ export function Inbox() {
         <FreighterGate
           state={gate.state}
           heading="Unlock inbox"
-          label={gate.state === "needs-connect" ? "Connect and unlock" : "Unlock with Freighter"}
-          busyLabel="Waiting for your wallet…"
-          onClick={unlock}
+          verb="Unlock"
+          onConnected={unlock}
           busy={unlocking}
         />
         {error && (

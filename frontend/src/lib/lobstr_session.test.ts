@@ -21,10 +21,14 @@ process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID = "test";
 
 const paths = { value: [] as { publicKey: string; topic: string }[] };
 let live: string[] = [];
+let account = `stellar:testnet:${me.publicKey()}`;
+let methods = ["stellar_signXDR", "stellar_signMessage"];
 let modal: (s: { open: boolean }) => void = () => {};
 const calls: unknown[][] = [];
 let getAddress: () => Promise<{ address: string }>;
 let signMessage: (m: string) => Promise<{ signedMessage: string }>;
+
+let rejection: { code: number; message: string } | undefined;
 
 class WalletConnectModule {
   modal = {
@@ -34,11 +38,13 @@ class WalletConnectModule {
     },
   };
   isAvailable = async () => true;
-  getSessions = async () => live.map((topic) => ({ topic }));
+  getSessions = async () =>
+    live.map((topic) => ({ topic, namespaces: { stellar: { accounts: [account], methods } } }));
   getAddress = () => getAddress();
   signMessage = (m: string) => signMessage(m);
   signTransaction = async (...args: unknown[]) => {
     calls.push(args);
+    if (rejection) throw rejection;
     return { signedTxXdr: "SIGNED" };
   };
 }
@@ -62,6 +68,9 @@ beforeEach(() => {
   paths.value = [];
   live = [];
   calls.length = 0;
+  rejection = undefined;
+  account = `stellar:testnet:${me.publicKey()}`;
+  methods = ["stellar_signXDR", "stellar_signMessage"];
   getAddress = async () => ({ address: me.publicKey() });
   signMessage = async (m) => ({ signedMessage: me.sign(sep53Digest(m)).toString("base64") });
 });
@@ -122,4 +131,46 @@ test("a wallet without message signing gets the Freighter hint", async () => {
     throw { code: -32601, message: "Method not found" };
   };
   await assert.rejects(lobstrSignMessage("hello"), /Use Freighter/);
+});
+
+const REJECTED = { code: 5000, message: "User rejected." };
+const CANCELLED = /^Error: You cancelled the request in LOBSTR\.$/;
+
+test("a request rejected in the wallet reads as a cancel", async () => {
+  const { lobstrConnect, lobstrSignMessage, lobstrSignTransaction } = await import("./lobstr");
+  getAddress = async () => {
+    throw REJECTED;
+  };
+  await assert.rejects(lobstrConnect(), CANCELLED);
+  connected();
+  rejection = REJECTED;
+  await assert.rejects(lobstrSignTransaction("XDR", "PASS"), CANCELLED);
+  signMessage = async () => {
+    throw REJECTED;
+  };
+  await assert.rejects(lobstrSignMessage("hello"), CANCELLED);
+});
+
+test("a wallet without a testnet account is refused", async () => {
+  const { lobstrConnect } = await import("./lobstr");
+  account = `stellar:pubnet:${me.publicKey()}`;
+  getAddress = async () => {
+    paths.value = [{ publicKey: me.publicKey(), topic: "a" }];
+    live = ["a"];
+    return { address: me.publicKey() };
+  };
+  await assert.rejects(lobstrConnect(), /another network. Switch it to Testnet/);
+  assert.equal(storage.get(KEY), undefined);
+  getAddress = async () => {
+    throw { code: 5100, message: "Unsupported chains." };
+  };
+  await assert.rejects(lobstrConnect(), /didn't offer a Testnet account/);
+});
+
+test("a session without message signing is not asked to sign one", async () => {
+  const { lobstrSignMessage } = await import("./lobstr");
+  connected();
+  methods = ["stellar_signXDR"];
+  signMessage = async () => assert.fail("asked anyway");
+  await assert.rejects(lobstrSignMessage("hello"), /didn't allow message signing/);
 });

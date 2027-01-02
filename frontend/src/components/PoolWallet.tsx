@@ -189,14 +189,19 @@ export default function PoolWallet() {
 
   if (!address) {
     return (
-      <FreighterGate
-        state={gate.state}
-        heading="Open your private balance"
-        label={gate.state === "needs-connect" ? "Connect and open" : "Open with Freighter"}
-        busyLabel="Waiting for your wallet…"
-        onClick={unlock}
-        busy={false}
-      />
+      <div className="space-y-4">
+        <FreighterGate
+          state={gate.state}
+          heading="Open your private balance"
+          verb="Open"
+          onConnected={unlock}
+        />
+        {error && (
+          <div className="break-words rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+      </div>
     );
   }
 
