@@ -1,5 +1,6 @@
 // Passkey smart accounts (smart-account-kit). Deployment and fees go through
 // the backend relay; the browser holds no relayer key.
+import { Address, Contract, StrKey, hash, xdr } from "@stellar/stellar-sdk";
 import type { RelayerResponse, SmartAccountKit, SmartAccountConfig } from "smart-account-kit";
 
 // Testnet artifacts of smart-account-kit@0.10.0. The backend pins the same
@@ -150,7 +151,10 @@ export interface PasskeyWallet {
 }
 
 type CreateKit = Pick<SmartAccountKit, "createWallet">;
-type ConnectKit = Pick<SmartAccountKit, "connectWallet">;
+type ConnectKit = Pick<
+  SmartAccountKit,
+  "authenticatePasskey" | "deployerPublicKey" | "networkPassphrase" | "rpc"
+>;
 
 export async function createPasskeyWallet(
   userName: string,
@@ -177,12 +181,51 @@ export async function createPasskeyWallet(
   }
 }
 
-/** Restores the stored session, or prompts for a passkey when there is none. */
+/** The address createWallet deploys to. The kit does not export its own version. */
+function accountAddress(credentialId: string, deployer: string, passphrase: string): string {
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: hash(Buffer.from(passphrase)),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: Address.fromString(deployer).toScAddress(),
+          // "base64" also reads base64url; the browser Buffer has no "base64url".
+          salt: hash(Buffer.from(credentialId, "base64")),
+        })
+      ),
+    })
+  );
+  return StrKey.encodeContract(hash(preimage.toXDR()));
+}
+
+/** Asks which passkey to use, then finds its account on chain.
+ *
+ * Not the kit's connectWallet: without local records it needs a third-party
+ * indexer, and with a stored session it never asks, so another passkey could
+ * not be chosen. This does not prove the passkey is the account's signer.
+ * POST /wallet/link does, against the signer it reads from chain. */
 export async function connectPasskeyWallet(client?: ConnectKit): Promise<PasskeyWallet> {
   try {
-    const result = await (client ?? (await passkeyKit())).connectWallet({ prompt: true });
-    if (!result) throw new PasskeyError("not-found", "No smart account found for this passkey.");
-    return { contractId: result.contractId, credentialId: result.credentialId };
+    const kit = client ?? (await passkeyKit());
+    const { credentialId } = await kit.authenticatePasskey();
+    const contractId = accountAddress(credentialId, kit.deployerPublicKey, kit.networkPassphrase);
+    // Not getContractData: it reports every RPC failure as a missing contract.
+    const { entries } = await kit.rpc
+      .getLedgerEntries(new Contract(contractId).getFootprint())
+      .catch((cause: unknown) => {
+        throw new PasskeyError(
+          "failed",
+          "Could not reach the Stellar network to look up this passkey's smart account. It may still exist, so do not create another one. Try again.",
+          { cause }
+        );
+      });
+    if (!entries.length) {
+      throw new PasskeyError(
+        "not-found",
+        "No Bullet smart account exists for this passkey. If you just created one, wait a minute and try again."
+      );
+    }
+    return { contractId, credentialId };
   } catch (err) {
     throw toPasskeyError(err);
   }
