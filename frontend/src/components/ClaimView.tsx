@@ -11,10 +11,9 @@ import { freighterEnsureAccess, freighterGetAddressIfAllowed } from "@/lib/freig
 import { humanizeChainError } from "@/lib/chain_errors";
 import { AlertCircleIcon, ChevronDownIcon, InboxIcon } from "@/components/icons";
 import { ErrorDetails } from "@/components/ErrorDetails";
+import { ConnectWallet } from "@/components/ConnectWallet";
 import {
-  ConnectFreighterButton,
   FreighterLostAccess,
-  InstallFreighterLink,
   isFreighterAccessLost,
   useFreighterGate,
 } from "@/components/FreighterGate";
@@ -36,7 +35,7 @@ type Step =
 
 const STEP_LABELS: Partial<Record<Step, string>> = {
   proving: "Generating proof…",
-  signing: "Waiting for Freighter…",
+  signing: "Waiting for your wallet…",
   submitting: "Submitting…",
 };
 
@@ -284,19 +283,18 @@ export function ClaimView({ encoded }: { encoded: string }) {
         ) : (
           <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
             <ErrorDetails
-              message={errorIsClaim ? humanizeChainError(error, tokenLabel) : error}
+              message={
+                errorIsClaim ? humanizeChainError(error, tokenLabel) : error
+              }
               details={errorIsClaim ? error : undefined}
             />
           </div>
         ))}
 
-      {/* Connect button */}
-      {(step === "ready" || step === "error" || step === "connecting") &&
-        (gate.state === "not-installed" ? (
-          <InstallFreighterLink />
-        ) : (
-          <ConnectFreighterButton onClick={handleConnect} busy={step === "connecting"} />
-        ))}
+      {/* Connect screen */}
+      {(step === "ready" || step === "error" || step === "connecting") && (
+        <ConnectWallet state={gate.state} onConnected={handleConnect} />
+      )}
 
       {/* Claim button — after wallet verified */}
       {step === "matched" && (

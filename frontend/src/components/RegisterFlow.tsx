@@ -29,8 +29,13 @@ import {
   KEY_DOMAIN_MESSAGE,
   buildLinkWalletChallenge,
   deriveBulletPubKey,
+  offerPasskey,
   signatureToHex,
 } from "@/lib/register";
+import { ConnectWallet } from "@/components/ConnectWallet";
+import { PasskeyConnect } from "@/components/PasskeyConnect";
+import { useFreighterGate } from "@/components/FreighterGate";
+import { forgetLobstr } from "@/lib/lobstr";
 
 // Sign-in buttons: every enabled handle type proven via Supabase OAuth, that
 // also has an icon configured. A type with no icon in OAUTH_ICON is skipped
@@ -105,6 +110,7 @@ export function RegisterFlow({
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [address, setAddress] = useState("");
+  const gate = useFreighterGate();
   const [working, setWorking] = useState<
     "" | "oauth" | "email" | "connect" | "link"
   >("");
@@ -273,6 +279,7 @@ export function RegisterFlow({
   async function signOut() {
     const { clearUnlock } = await import("@/lib/unlock_cache");
     clearUnlock();
+    forgetLobstr();
     await supabase.auth.signOut();
     setMe(null);
     setAddress("");
@@ -550,7 +557,7 @@ export function RegisterFlow({
             <p className="text-sm text-graphite">
               Payments to{" "}
               <span className="font-medium text-ink">{primaryHandle || "you"}</span> will
-              go to the new wallet. Connect it in Freighter first.
+              go to the new wallet. Connect that wallet below.
             </p>
           ) : (
             <p className="text-sm text-graphite">
@@ -558,18 +565,14 @@ export function RegisterFlow({
               <span className="font-medium text-ink">{primaryHandle || "you"}</span>.
             </p>
           )}
-          <button
-            onClick={connectWallet}
-            disabled={working === "connect"}
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-ink px-5 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50"
-          >
-            {working === "connect" ? (
-              <LoaderIcon className="h-5 w-5 animate-spin" />
-            ) : (
-              <WalletIcon className="h-5 w-5" />
-            )}
-            Connect Freighter
-          </button>
+          <ConnectWallet state={gate.state} busy={working === "connect"} onConnected={connectWallet} />
+          {me && offerPasskey(me, changing) && (
+            <PasskeyConnect
+              userId={me.userId}
+              userName={primaryHandle || "bullet"}
+              onLinked={refreshMe}
+            />
+          )}
           {changing ? (
             <button
               onClick={() => {
@@ -596,7 +599,7 @@ export function RegisterFlow({
         <div className="space-y-4">
           <h2 className="text-xl font-bold tracking-tight">Confirm this wallet</h2>
           <p className="text-sm text-graphite">
-            Freighter will ask you to sign twice: once to derive your Bullet
+            Your wallet will ask you to sign twice: once to derive your Bullet
             keys, once to prove ownership.
           </p>
           <div className="flex items-center gap-3 rounded-xl border border-fog px-4 py-3">
@@ -673,7 +676,7 @@ export function RegisterFlow({
                 <LoaderIcon className="h-5 w-5 animate-spin" />
               )}
               {working === "link"
-                ? "Waiting for Freighter…"
+                ? "Waiting for your wallet…"
                 : changing
                   ? "Sign and switch wallet"
                   : "Sign and link wallet"}

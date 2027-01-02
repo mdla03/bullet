@@ -36,6 +36,14 @@ const walletConnectSrc = [
 // cannot run under this policy at all; see lib/telegram-widget.ts.)
 const telegramConnectSrc = "https://oauth.telegram.org";
 
+// The LOBSTR wallet picker (Reown AppKit) loads its wallet list and logos from
+// api.web3modal.org, its font from fonts.reown.com, and runs WalletConnect's
+// origin check in a hidden frame. Nothing is added while LOBSTR is off.
+// pulse.walletconnect.org stays blocked on purpose: AppKit's events carry the
+// page URL, and a claim link's URL holds the claim secret.
+const lobstrOn = process.env.NEXT_PUBLIC_LOBSTR_ENABLED === "1";
+const verifySrc = lobstrOn ? ["https://verify.walletconnect.org"] : [];
+
 const connectSrc = [
   "'self'",
   originOf(process.env.NEXT_PUBLIC_SOROBAN_RPC_URL),
@@ -44,6 +52,8 @@ const connectSrc = [
   supabaseWs,
   telegramConnectSrc,
   ...walletConnectSrc,
+  ...(lobstrOn ? ["https://api.web3modal.org"] : []),
+  ...verifySrc,
   // Next.js dev server uses a websocket for HMR / React Fast Refresh.
   isDev ? "ws:" : null,
 ].filter(Boolean);
@@ -76,9 +86,9 @@ const csp = [
   `script-src ${scriptSrc.join(" ")}`,
   `style-src 'self' 'unsafe-inline'`,
   `img-src 'self' data: blob: ${avatarImgSrc.join(" ")}`,
-  `font-src 'self' data:`,
+  ["font-src 'self' data:", ...(lobstrOn ? ["https://fonts.reown.com"] : [])].join(" "),
   `connect-src ${connectSrc.join(" ")}`,
-  `frame-src 'self'`,
+  ["frame-src 'self'", ...verifySrc].join(" "),
   `worker-src 'self' blob:`,
   `frame-ancestors 'none'`,
   `base-uri 'self'`,

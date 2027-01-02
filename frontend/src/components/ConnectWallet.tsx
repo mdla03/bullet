@@ -1,85 +1,115 @@
 "use client";
 
 import { useState } from "react";
-import { LoaderIcon, WalletIcon } from "@/components/icons";
-import { connectWallet, type SignMsg, type SignTx } from "@/lib/wallet_kit";
+import { ExternalLinkIcon, LoaderIcon, LogOutIcon, WalletIcon } from "@/components/icons";
+import { freighterRequestAccess } from "@/lib/freighter";
+import { forgetLobstr, lobstrAddress, lobstrConnect, lobstrEnabled } from "@/lib/lobstr";
+import type { FreighterGateState } from "@/components/FreighterGate";
+
+/** Fired after a connect attempt, so open gates re-check. */
+export const WALLET_EVENT = "bullet:wallet";
 
 const PILL =
   "flex w-full items-center justify-center gap-2 rounded-full bg-ink px-4 py-3 font-semibold text-paper transition-colors hover:bg-ink/85 disabled:opacity-50";
 
-export interface ConnectWalletProps {
-  onConnect: (address: string, signTransaction: SignTx, signMessage?: SignMsg) => void;
-  heading?: string;
-}
+/** Add an entry here (passkey next) and every connect screen offers it. */
+const WALLETS = [
+  {
+    id: "freighter",
+    name: "Freighter",
+    connect: async () => {
+      forgetLobstr();
+      await freighterRequestAccess();
+    },
+  },
+  { id: "lobstr", name: "LOBSTR", connect: lobstrConnect },
+] as const;
 
+/** The one connect screen. `onConnected` runs after the wallet approves. With a
+ * `verb`, the connected wallet's button reads "Unlock with Freighter". */
 export function ConnectWallet({
-  onConnect,
-  heading = "Connect wallet",
-}: ConnectWalletProps) {
-  const [busy, setBusy] = useState<"freighter" | "lobstr" | null>(null);
+  state,
+  verb,
+  busy = false,
+  onConnected,
+}: {
+  state: FreighterGateState;
+  verb?: "Unlock" | "Open";
+  busy?: boolean;
+  onConnected?: () => unknown;
+}) {
+  const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  // Read only once the gate has checked, so server and client render alike.
+  const current = state === "ready" ? (lobstrAddress() ? "lobstr" : "freighter") : null;
 
-  async function connect(walletId: "freighter" | "lobstr") {
+  async function run({ id, connect }: (typeof WALLETS)[number]) {
     setError("");
-    setBusy(walletId);
+    setPending(id);
     try {
-      const { address, signTransaction, signMessage } = await connectWallet(walletId);
-      onConnect(address, signTransaction, signMessage);
+      await connect();
+      await onConnected?.();
     } catch (e) {
-      if (e instanceof Error) {
-        // User dismissed the modal or cancelled the popup — silent failure.
-        if (/cancel|reject|dismiss|user closed/i.test(e.message)) return;
-        // Network mismatch.
-        if (/network|passphrase|mismatch/i.test(e.message)) {
-          setError("Wrong network. Switch your wallet to testnet and try again.");
-          return;
-        }
-        // Extension not installed.
-        if (/not installed|no freighter|freighter is not/i.test(e.message)) {
-          setError("Freighter is not installed. Install it from freighter.app.");
-          return;
-        }
-        setError(e.message);
-      }
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(null);
+      setPending("");
+      window.dispatchEvent(new Event(WALLET_EVENT));
     }
   }
 
   return (
-    <div className="space-y-4 rounded-2xl border border-fog bg-white p-6">
-      <h2 className="text-xl font-bold tracking-tight">{heading}</h2>
-      <div className="space-y-3">
-        <button
-          onClick={() => connect("freighter")}
-          disabled={!!busy}
-          className={PILL}
-        >
-          {busy === "freighter" ? (
-            <LoaderIcon className="h-5 w-5 animate-spin" />
-          ) : (
-            <WalletIcon className="h-5 w-5" />
-          )}
-          {busy === "freighter" ? "Connecting…" : "Freighter"}
-        </button>
-        <button
-          onClick={() => connect("lobstr")}
-          disabled={!!busy}
-          className={PILL}
-        >
-          {busy === "lobstr" ? (
-            <LoaderIcon className="h-5 w-5 animate-spin" />
-          ) : (
-            <WalletIcon className="h-5 w-5" />
-          )}
-          {busy === "lobstr" ? "Connecting…" : "LOBSTR"}
-        </button>
-      </div>
+    <div className="space-y-2">
+      {WALLETS.filter((w) => w.id !== "lobstr" || lobstrEnabled()).map((w) => {
+        if (w.id === "freighter" && state === "not-installed")
+          return (
+            <a
+              key={w.id}
+              href="https://www.freighter.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={PILL}
+            >
+              <ExternalLinkIcon className="h-5 w-5" />
+              Install Freighter
+            </a>
+          );
+        const waiting = pending === w.id;
+        return (
+          <button key={w.id} onClick={() => run(w)} disabled={busy || !!pending} className={PILL}>
+            {waiting ? <LoaderIcon className="h-5 w-5 animate-spin" /> : <WalletIcon className="h-5 w-5" />}
+            {waiting
+              ? "Waiting for your wallet…"
+              : verb && current === w.id
+                ? `${verb} with ${w.name}`
+                : `Connect ${w.name}`}
+          </button>
+        );
+      })}
       {error && (
-        <p className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <p role="alert" className="break-words text-sm text-red-700">
           {error}
         </p>
       )}
     </div>
+  );
+}
+
+/** A stored LOBSTR address skips the connect screen, so pages that go straight
+ * to their form need a way out. The reload drops everything read for the old
+ * wallet. Render it only once the gate has checked. */
+export function LobstrDisconnect() {
+  if (!lobstrAddress()) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        forgetLobstr();
+        window.location.reload();
+      }}
+      className="mx-auto flex items-center gap-2 rounded-full border border-fog bg-white px-4 py-2 text-sm font-medium text-graphite transition-colors hover:border-graphite hover:text-ink"
+    >
+      <LogOutIcon className="h-4 w-4" />
+      Disconnect LOBSTR
+    </button>
   );
 }

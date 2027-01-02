@@ -124,6 +124,8 @@ export async function ensureTrustline(
   onStatus?: (label: string) => void
 ): Promise<void> {
   if (tokenId === NATIVE_TOKEN_ID) return;
+  // Smart accounts (C…) hold SAC balances in contract storage: no trustline.
+  if (StellarSdk.StrKey.isValidContract(connectedAddress)) return;
 
   const asset = await resolveAssetForToken(tokenId, connectedAddress);
   if (!asset) return; // SAC reports native; nothing to trust.

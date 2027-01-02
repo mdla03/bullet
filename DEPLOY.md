@@ -577,3 +577,32 @@ itself is not Freighter-click-tested.
 - **Deposits are still not bound to their commitments** on the claim path. The
   pool's balance constraint fixes this for `transact`, but `deposit`/`claim`
   remain as they were.
+
+## Passkey smart accounts
+
+Testnet artifacts pinned with `smart-account-kit@0.10.0`, in both
+`backend/src/passkey_config.ts` and `frontend/src/lib/passkey_wallet.ts`:
+
+- Account wasm (stellar-accounts v0.8.0):
+  `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1`
+- WebAuthn verifier: `CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F`
+- Deployer: the kit's default, whose seed is public. It signs the deployment
+  authorization and salts the address. Never fund it.
+
+Backend environment:
+
+- `PASSKEY_ENABLED`: only `1` turns on `POST /relay` and linking a passkey (C...)
+  wallet, whatever else is set. Freighter linking is not affected. It must stay
+  off until passkey wallets can open the inbox and claim: payments to a linked
+  passkey wallet go to an inbox the app cannot open yet, and there are no refunds.
+- `OZ_CHANNELS_API_KEY`: without it `POST /relay` returns 503 and no passkey
+  account can be deployed.
+- `ZEEKPAY_CONTRACT_ID`, `USDC_SAC_ID`, `USDT_SAC_ID`: the relay forwards only
+  calls that match these.
+- `PASSKEY_RP_ID`: `sendbullet.xyz` in production.
+
+Frontend environment: `NEXT_PUBLIC_PASSKEY_RP_ID=sendbullet.xyz`.
+
+`POST /relay` requires a signed-in user. Its rate limit is in memory and counted
+per user. It is not a spending limit.
+Set a fee limit on the relayer key until quotas exist.

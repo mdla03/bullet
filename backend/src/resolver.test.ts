@@ -456,6 +456,18 @@ describe("POST /wallet/link", () => {
   });
 });
 
+describe("POST /relay", () => {
+  it("401 without an Authorization header, also past the rate limit", async () => {
+    process.env.PASSKEY_ENABLED = "1";
+    try {
+      // More than the limit of 20: a limiter in front of auth would answer 429.
+      for (let i = 0; i < 22; i++) assert.equal((await req("POST", "/relay", {})).status, 401);
+    } finally {
+      delete process.env.PASSKEY_ENABLED;
+    }
+  });
+});
+
 // ── rate limiter (M1, unit — no funding side effects) ─────────────────────────
 
 /** Drive the middleware once; returns 429 if limited, 0 if it called next(). */
@@ -483,5 +495,24 @@ describe("rateLimit (M1)", () => {
     assert.equal(hitLimiter(limiter, "userA"), 0); // A: first ok
     assert.equal(hitLimiter(limiter, "userA"), 429); // A: second blocked
     assert.equal(hitLimiter(limiter, "userB"), 0); // B: independent
+  });
+
+  it("does not count another limiter's hits", () => {
+    const a = rateLimit(1, 60_000);
+    const b = rateLimit(1, 60_000);
+    assert.equal(hitLimiter(a, "userC"), 0);
+    assert.equal(hitLimiter(b, "userC"), 0);
+    assert.equal(hitLimiter(a, "userC"), 429);
+  });
+
+  it("does not lose hits to a limiter with a shorter window", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const long = rateLimit(2, 600_000);
+    const short = rateLimit(5, 60_000);
+    assert.equal(hitLimiter(long, "userD"), 0);
+    assert.equal(hitLimiter(long, "userD"), 0);
+    t.mock.timers.tick(120_000);
+    assert.equal(hitLimiter(short, "userD"), 0);
+    assert.equal(hitLimiter(long, "userD"), 429);
   });
 });

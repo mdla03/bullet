@@ -25,6 +25,7 @@ import {
   isFreighterAccessLost,
   useFreighterGate,
 } from "@/components/FreighterGate";
+import { LobstrDisconnect } from "@/components/ConnectWallet";
 import { Skeleton } from "@/components/Skeleton";
 import { humanizeChainError } from "@/lib/chain_errors";
 import Link from "next/link";
@@ -56,7 +57,7 @@ type Step =
 
 const SEND_STEPS: { key: Step; label: string }[] = [
   { key: "computing", label: "Creating the one-time commitment" },
-  { key: "signing", label: "Sign in Freighter" },
+  { key: "signing", label: "Sign in your wallet" },
   { key: "submitting", label: "Submitting to Stellar" },
 ];
 
@@ -586,7 +587,7 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
         <Skeleton className="h-11 rounded-full" />
       </div>
     ) : (
-      <FreighterGate state={gate.state} onClick={gate.connect} busy={gate.connecting} />
+      <FreighterGate state={gate.state} />
     );
   }
 
@@ -987,6 +988,8 @@ export function SendForm({ initialRecipient }: { initialRecipient?: string }) {
         </>
       )}
     </div>
+
+      {gate.state === "ready" && !busy && <LobstrDisconnect />}
 
       {error &&
         (isFreighterAccessLost(error) ? (

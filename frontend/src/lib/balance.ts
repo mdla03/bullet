@@ -12,6 +12,10 @@ const NETWORK_PASSPHRASE =
 
 const rpc = new StellarSdk.rpc.Server(RPC_URL);
 
+// A smart account (C…) cannot be a transaction source, so simulations for one
+// use this unfunded account instead.
+const SIM_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
 /** Balance of `address` in base units (7 decimals), or null if it can't be read. */
 export async function fetchTokenBalance(
   tokenId: number,
@@ -21,7 +25,10 @@ export async function fetchTokenBalance(
   if (!sac) return null;
   try {
     // Simulation does not check the sequence number, so no account lookup.
-    const tx = new StellarSdk.TransactionBuilder(new StellarSdk.Account(address, "0"), {
+    const tx = new StellarSdk.TransactionBuilder(new StellarSdk.Account(
+      StellarSdk.StrKey.isValidContract(address) ? SIM_SOURCE : address,
+      "0"
+    ), {
       fee: "100",
       networkPassphrase: NETWORK_PASSPHRASE,
     })
